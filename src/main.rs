@@ -141,7 +141,7 @@ fn main() -> Result<()> {
                 for column in columns["columns"].as_array().into_iter().flatten() {
                     table.push(vec![
                         column["name"].clone(),
-                        column["logical_type"].clone(),
+                        column["type"].clone(),
                         column["compression"].clone(),
                         column["num_values"].clone(),
                         column["null_count"].clone(),

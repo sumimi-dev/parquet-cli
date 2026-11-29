@@ -124,12 +124,7 @@ pub fn schema_lines(path: &Path) -> Result<Vec<(String, String, bool)>> {
 /// With `scan`, the file is also read so the distinct counts are exact.
 pub fn columns(path: &Path, scan: bool) -> Result<Value> {
     let metadata = open(path)?;
-    let arrow_schema = {
-        let file = File::open(path)?;
-        ParquetRecordBatchReaderBuilder::try_new(file)?
-            .schema()
-            .clone()
-    };
+    let arrow_types = arrow_leaf_types(path)?;
 
     let distinct_counts: Option<Vec<HashSet<String>>> = if scan {
         Some(scan_distinct(path)?)
@@ -137,19 +132,14 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         None
     };
 
-    // The footer describes columns in leaf order; the Arrow schema describes
-    // them in field order. Pair them by index so both agree.
+    // The columns of the footer are leaves: a struct column shows up as one
+    // leaf per field, named by its path.
     let leaf_names: Vec<String> = metadata
         .file_metadata()
         .schema_descr()
         .columns()
         .iter()
         .map(|column| column.path().string())
-        .collect();
-    let arrow_names: Vec<String> = arrow_schema
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
         .collect();
 
     let mut out = Vec::new();
@@ -201,10 +191,10 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
     }
 
     for (position, stats) in per_column.iter() {
-        let name = arrow_names
+        let name = leaf_names
             .get(*position)
             .cloned()
-            .unwrap_or_else(|| leaf_names.get(*position).cloned().unwrap_or_default());
+            .unwrap_or_else(|| stats.path.clone());
         let mut object = Map::new();
         object.insert("name".into(), Value::String(name));
         object.insert("path".into(), Value::String(stats.path.clone()));
@@ -216,6 +206,19 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
             "logical_type".into(),
             Value::String(stats.logical_type.clone()),
         );
+        // The type a person reads: the logical type when the file carries
+        // one, the Arrow type when it does not but the Arrow schema is
+        // there (DuckDB's writer leaves the logical type out), and the
+        // physical type when there is nothing better.
+        let readable = if stats.logical_type != "-" {
+            stats.logical_type.clone()
+        } else {
+            arrow_types
+                .get(&stats.path)
+                .cloned()
+                .unwrap_or_else(|| stats.physical_type.clone())
+        };
+        object.insert("type".into(), Value::String(readable));
         object.insert(
             "compression".into(),
             Value::String(stats.compression.clone()),
@@ -266,6 +269,47 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         "file": path.display().to_string(),
         "columns": out,
     }))
+}
+
+/// The Arrow type of every leaf of a file, keyed by the leaf's path.
+///
+/// The Arrow schema of a file is a friendlier name for a column than the
+/// physical type is: `BYTE_ARRAY` is what the bytes are, `utf8` is what they
+/// mean.
+fn arrow_leaf_types(path: &Path) -> Result<BTreeMap<String, String>> {
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+        .with_context(|| format!("read the footer of {}", path.display()))?;
+    let arrow_schema = builder.schema().clone();
+
+    let mut types = BTreeMap::new();
+    for field in arrow_schema.fields().iter() {
+        collect_leaves(field, "", &mut types);
+    }
+    Ok(types)
+}
+
+/// Walk a field down to its leaves.
+fn collect_leaves(field: &arrow_schema::Field, prefix: &str, types: &mut BTreeMap<String, String>) {
+    let path = if prefix.is_empty() {
+        field.name().clone()
+    } else {
+        format!("{prefix}.{}", field.name())
+    };
+    match field.data_type() {
+        arrow_schema::DataType::Struct(fields) => {
+            for inner in fields.iter() {
+                collect_leaves(inner, &path, types);
+            }
+        }
+        arrow_schema::DataType::List(inner)
+        | arrow_schema::DataType::LargeList(inner)
+        | arrow_schema::DataType::FixedSizeList(inner, _)
+        | arrow_schema::DataType::Map(inner, _) => collect_leaves(inner, &path, types),
+        other => {
+            types.insert(path, data_type_name(other));
+        }
+    }
 }
 
 struct ColumnStats {
