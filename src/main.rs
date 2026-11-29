@@ -156,11 +156,11 @@ fn main() -> Result<()> {
         }
         Command::Head { file, rows, format } => {
             let table = rows::head(&file, rows)?;
-            write_table(&mut out, &table, format)?;
+            write_table(&mut out, &table, format_for(cli.json, format))?;
         }
         Command::Cat { files, format } => {
             let table = rows::cat(&files)?;
-            write_table(&mut out, &table, format)?;
+            write_table(&mut out, &table, format_for(cli.json, format))?;
         }
         Command::Validate { file } => {
             let report = parquet_cli::validate::validate(&file)?;
@@ -207,6 +207,15 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `--json` wins over the format, so that every command has one JSON form.
+fn format_for(json: bool, format: Format) -> Format {
+    if json && format == Format::Table {
+        Format::Json
+    } else {
+        format
+    }
 }
 
 /// Print the file's facts as `key: value` lines.

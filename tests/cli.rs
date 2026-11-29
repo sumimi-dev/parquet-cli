@@ -179,6 +179,22 @@ fn a_file_can_be_converted() {
 }
 
 #[test]
+fn the_json_flag_covers_the_row_commands_too() {
+    let directory = temporary_directory("json-flag");
+    let path = fixture(&directory);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_parquet"))
+        .args(["--json", "head", "-n", "1"])
+        .arg(&path)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "the command failed");
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    assert_eq!(parsed[0]["id"], 1);
+}
+
+#[test]
 fn json_lines_keep_the_types() {
     let directory = temporary_directory("jsonl");
     let path = fixture(&directory);
