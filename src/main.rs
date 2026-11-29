@@ -1,4 +1,4 @@
-//! parquet — inspect, measure and convert Parquet files.
+//! pqt — inspect, measure and convert Parquet files.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use parquet_cli::rows::{self, ConvertFormat};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "parquet",
+    name = "pqt",
     version,
     about = "A Parquet CLI for AI agents",
     long_about = "Inspect, measure and convert Parquet files.\n\n\

@@ -108,9 +108,9 @@ jobs:
         run: |
           mkdir -p "dist/${{ matrix.name }}"
           if [ "${{ matrix.archive }}" = "zip" ]; then
-            cp "target/${{ matrix.target }}/release/parquet.exe" "dist/${{ matrix.name }}/parquet.exe"
+            cp "target/${{ matrix.target }}/release/pqt.exe" "dist/${{ matrix.name }}/pqt.exe"
           else
-            cp "target/${{ matrix.target }}/release/parquet" "dist/${{ matrix.name }}/parquet"
+            cp "target/${{ matrix.target }}/release/pqt" "dist/${{ matrix.name }}/pqt"
           fi
           if [ "${{ matrix.archive }}" = "zip" ]; then
             cd dist && 7z a "${{ matrix.name }}.zip" "./${{ matrix.name }}/*"

@@ -13,19 +13,19 @@ script rather than a person.
 cargo install parquet-cli
 ```
 
-The binary is called `parquet`.
+The binary is called `pqt`.
 
 ## Use
 
 ```sh
-parquet info events.parquet          # size, rows, row groups, who wrote it
-parquet schema events.parquet        # the columns and their types
-parquet columns events.parquet       # per-column statistics
-parquet columns events.parquet --scan  # ... and the exact distinct counts
-parquet head events.parquet -n 5     # the first rows
-parquet cat a.parquet b.parquet      # the rows of several files
-parquet validate events.parquet      # is the file sound?
-parquet to events.parquet --out events.csv --format csv
+pqt info events.parquet          # size, rows, row groups, who wrote it
+pqt schema events.parquet        # the columns and their types
+pqt columns events.parquet       # per-column statistics
+pqt columns events.parquet --scan  # ... and the exact distinct counts
+pqt head events.parquet -n 5     # the first rows
+pqt cat a.parquet b.parquet      # the rows of several files
+pqt validate events.parquet      # is the file sound?
+pqt to events.parquet --out events.csv --format csv
 ```
 
 ### The JSON form
@@ -33,7 +33,7 @@ parquet to events.parquet --out events.csv --format csv
 Every command takes `--json`, and then prints one object on stdout:
 
 ```sh
-parquet --json info events.parquet
+pqt --json info events.parquet
 ```
 
 ```json
@@ -49,13 +49,13 @@ parquet --json info events.parquet
 }
 ```
 
-`parquet head --format jsonl` keeps the types of the values (numbers stay
+`pqt head --format jsonl` keeps the types of the values (numbers stay
 numbers), which is what a program wants; `--format csv` and `--format table`
 are there for a person.
 
 ### Checking a file
 
-`parquet validate` compares the footer with the file's own bytes: the row
+`pqt validate` compares the footer with the file's own bytes: the row
 counts have to add up, the column chunks have to fit inside the file, and they
 must not overlap. It exits with 1 when something is wrong, so it can be used in
 a pipeline.

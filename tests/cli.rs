@@ -139,7 +139,7 @@ fn the_command_line_answers_in_json() {
     let directory = temporary_directory("cli");
     let path = fixture(&directory);
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_parquet"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
         .args(["--json", "info"])
         .arg(&path)
         .output()
@@ -155,7 +155,7 @@ fn the_command_line_prints_a_table() {
     let directory = temporary_directory("cli-table");
     let path = fixture(&directory);
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_parquet"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
         .args(["columns"])
         .arg(&path)
         .output()
@@ -183,7 +183,7 @@ fn the_json_flag_covers_the_row_commands_too() {
     let directory = temporary_directory("json-flag");
     let path = fixture(&directory);
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_parquet"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
         .args(["--json", "head", "-n", "1"])
         .arg(&path)
         .output()
