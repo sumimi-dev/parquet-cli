@@ -1,0 +1,12 @@
+//! parquet-cli — a Parquet CLI for AI agents.
+//!
+//! The tool answers three questions about a Parquet file: what is in it
+//! (schema), how big is it (info), and what does the data look like (stats,
+//! head). Everything is non-interactive and every command has a JSON form,
+//! because the caller is usually a program, not a person.
+
+pub mod meta;
+pub mod output;
+pub mod rows;
+pub mod validate;
+pub mod value;
