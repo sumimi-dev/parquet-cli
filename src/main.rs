@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 use parquet_cli::advise;
+use parquet_cli::compare;
 use parquet_cli::meta;
 use parquet_cli::output::{write_aligned, write_table, Format, Table};
 use parquet_cli::rows::{self, ConvertFormat};
@@ -85,6 +86,12 @@ enum Command {
         /// values cost. The number is how many columns.
         #[arg(long, value_name = "N")]
         contrast: Option<usize>,
+    },
+
+    /// Compare several files with each other.
+    Compare {
+        /// The Parquet files, or the directories holding them.
+        files: Vec<PathBuf>,
     },
 
     /// Check the file's structure.
@@ -188,6 +195,18 @@ fn main() -> Result<()> {
                 print_advice(&mut out, &advice)?;
             }
         }
+        Command::Compare { files } => {
+            let comparison = compare::compare(&files)?;
+            if cli.json {
+                writeln!(
+                    out,
+                    "{}",
+                    serde_json::to_string_pretty(&comparison.to_json())?
+                )?;
+            } else {
+                print_comparison(&mut out, &comparison)?;
+            }
+        }
         Command::Validate { file } => {
             let report = parquet_cli::validate::validate(&file)?;
             if cli.json {
@@ -231,6 +250,58 @@ fn main() -> Result<()> {
                 writeln!(out, "{} -> {}", file.display(), target.display())?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Print the comparison: the files, then where they disagree.
+fn print_comparison(out: &mut impl Write, comparison: &compare::Comparison) -> Result<()> {
+    let mut files = Table::new(vec![
+        "file".into(),
+        "rows".into(),
+        "size_bytes".into(),
+        "row_groups".into(),
+        "columns".into(),
+    ]);
+    for file in &comparison.files {
+        files.push(vec![
+            Value::String(file.label.clone()),
+            Value::from(file.rows),
+            Value::from(file.size_bytes),
+            Value::from(file.row_groups),
+            Value::from(file.columns.len()),
+        ]);
+    }
+    write_aligned(out, &files)?;
+
+    let bytes = compare::column_bytes(&comparison.files);
+    if bytes.len() > 1 || comparison.files.len() > 1 {
+        let mut headers = vec!["column".to_string()];
+        headers.extend(comparison.files.iter().map(|file| file.label.clone()));
+        let mut table = Table::new(headers);
+        for (name, sizes) in &bytes {
+            let mut row = vec![Value::String(name.clone())];
+            row.extend(sizes.iter().map(|size| Value::from(*size)));
+            table.push(row);
+        }
+        write_aligned(out, &table)?;
+    }
+
+    if comparison.findings.is_empty() {
+        writeln!(out, "\nthe files agree")?;
+        return Ok(());
+    }
+    writeln!(out)?;
+    for finding in &comparison.findings {
+        let file = match &finding.file {
+            Some(file) => format!("{file}: "),
+            None => String::new(),
+        };
+        writeln!(
+            out,
+            "{:>7}  {:<20} {}{}",
+            finding.severity, finding.rule, file, finding.message
+        )?;
     }
     Ok(())
 }

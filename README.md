@@ -23,6 +23,7 @@ pqt schema events.parquet        # the columns and their types
 pqt columns events.parquet       # per-column statistics
 pqt columns events.parquet --scan  # ... and the exact distinct counts
 pqt advise events.parquet        # what could be better about this file
+pqt compare shards/              # where several files disagree with each other
 pqt head events.parquet -n 5     # the first rows
 pqt cat a.parquet b.parquet      # the rows of several files
 pqt validate events.parquet      # is the file sound?
@@ -84,6 +85,34 @@ big share of the file.
 a constant in them, so the difference in size says whether a column is
 expensive because of its values or because of its shape. That costs a rewrite
 of the file, so it is opt-in.
+
+### Comparing several files
+
+A directory of shards drifts: one day a column is added, another day a column
+grows. `pqt compare` says where the files disagree, before a query silently
+drops a column.
+
+```sh
+pqt compare shards/
+```
+
+```
+file                            rows    size_bytes  row_groups  columns
+week=2026-06-01/events.parquet  50000   202291      1           2
+week=2026-06-15/events.parquet  200000  1871596     2           4
+
+column   week=2026-06-01/events.parquet  week=2026-06-15/events.parquet
+id       200883                          801181
+score    0                               1054732
+
+  error  column-missing       week=2026-06-01/events.parquet: 少了列「score」，别的文件有
+warning  size-jump            week=2026-06-15/events.parquet: 列「id」的字节从 200883 涨到 801181（4.0 倍）
+```
+
+The shape most of the files have is the yardstick, so one shard that drifted
+does not define what the others look like. It reports the columns that are
+missing or extra, the columns whose type changed, and the columns whose bytes
+changed a lot.
 
 ### Checking a file
 

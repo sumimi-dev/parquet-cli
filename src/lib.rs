@@ -6,6 +6,7 @@
 //! because the caller is usually a program, not a person.
 
 pub mod advise;
+pub mod compare;
 pub mod meta;
 pub mod output;
 pub mod rows;

@@ -11,6 +11,7 @@ use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 
 use parquet_cli::advise;
+use parquet_cli::compare;
 use parquet_cli::meta;
 use parquet_cli::output::Format;
 use parquet_cli::rows;
@@ -302,5 +303,109 @@ fn the_command_line_prints_the_advice() {
     assert!(
         text.contains("type-too-wide"),
         "the advice is printed: {text}"
+    );
+}
+
+/// A file with the given columns, so that two of them can disagree.
+fn shaped_file(directory: &Path, name: &str, with_score: bool) -> PathBuf {
+    let mut fields = vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("country", DataType::Utf8, false),
+    ];
+    if with_score {
+        fields.push(Field::new("score", DataType::Float64, false));
+    }
+    let schema = Schema::new(fields);
+
+    let ids: ArrayRef = Arc::new(Int64Array::from(vec![1i64, 2, 3]));
+    let countries: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "c"]));
+    let mut columns = vec![ids, countries];
+    if with_score {
+        columns.push(Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])));
+    }
+    let batch = RecordBatch::try_new(Arc::new(schema.clone()), columns).expect("the batch");
+
+    let path = directory.join(name);
+    let file = File::create(&path).expect("create the fixture");
+    let mut writer = ArrowWriter::try_new(file, Arc::new(schema), None).expect("the writer opens");
+    writer.write(&batch).expect("write the batch");
+    writer.close().expect("close the file");
+    path
+}
+
+#[test]
+fn the_comparison_says_where_the_files_disagree() {
+    let directory = temporary_directory("compare");
+    let first = shaped_file(&directory, "first.parquet", false);
+    let second = shaped_file(&directory, "second.parquet", true);
+
+    let comparison = compare::compare(&[first, second]).expect("the comparison is readable");
+    assert_eq!(comparison.files.len(), 2);
+
+    // The richer shape is the yardstick, so the thinner file is the one that
+    // is missing a column.
+    let rules: Vec<&str> = comparison
+        .findings
+        .iter()
+        .map(|finding| finding.rule)
+        .collect();
+    assert!(rules.contains(&"column-missing"), "{rules:?}");
+}
+
+#[test]
+fn the_comparison_uses_the_shape_most_files_have() {
+    let directory = temporary_directory("compare-majority");
+    let first = shaped_file(&directory, "first.parquet", false);
+    let second = shaped_file(&directory, "second.parquet", false);
+    let odd = shaped_file(&directory, "odd.parquet", true);
+
+    let comparison = compare::compare(&[first, second, odd]).expect("the comparison is readable");
+    let rules: Vec<&str> = comparison
+        .findings
+        .iter()
+        .map(|finding| finding.rule)
+        .collect();
+    assert!(rules.contains(&"column-extra"), "{rules:?}");
+    assert!(!rules.contains(&"column-missing"), "{rules:?}");
+}
+
+#[test]
+fn the_comparison_walks_a_directory() {
+    let directory = temporary_directory("compare-dir");
+    let nested = directory.join("week=2026-06-01");
+    std::fs::create_dir_all(&nested).expect("create the nested directory");
+    shaped_file(&nested, "events.parquet", false);
+    shaped_file(&directory, "other.parquet", false);
+
+    let comparison = compare::compare(&[directory]).expect("the comparison is readable");
+    assert_eq!(comparison.files.len(), 2);
+    let labels: Vec<&str> = comparison
+        .files
+        .iter()
+        .map(|file| file.label.as_str())
+        .collect();
+    assert!(
+        labels.contains(&"week=2026-06-01/events.parquet"),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn the_command_line_compares_the_files() {
+    let directory = temporary_directory("compare-cli");
+    let first = shaped_file(&directory, "first.parquet", false);
+    let second = shaped_file(&directory, "second.parquet", true);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
+        .args(["compare"])
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "the command failed");
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    assert!(
+        text.contains("column-missing"),
+        "the finding is printed: {text}"
     );
 }
