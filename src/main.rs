@@ -7,6 +7,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
+use parquet_cli::advise;
 use parquet_cli::meta;
 use parquet_cli::output::{write_aligned, write_table, Format, Table};
 use parquet_cli::rows::{self, ConvertFormat};
@@ -71,6 +72,19 @@ enum Command {
         /// How to print them.
         #[arg(long, value_enum, default_value_t = Format::Table)]
         format: Format,
+    },
+
+    /// Look at the data and say what could be better.
+    Advise {
+        /// The Parquet file.
+        file: PathBuf,
+        /// Read the data too, so the advice can use the distinct values.
+        #[arg(long)]
+        scan: bool,
+        /// Rewrite the largest columns with a constant, to see what their
+        /// values cost. The number is how many columns.
+        #[arg(long, value_name = "N")]
+        contrast: Option<usize>,
     },
 
     /// Check the file's structure.
@@ -162,6 +176,18 @@ fn main() -> Result<()> {
             let table = rows::cat(&files)?;
             write_table(&mut out, &table, format_for(cli.json, format))?;
         }
+        Command::Advise {
+            file,
+            scan,
+            contrast,
+        } => {
+            let advice = advise::advise(&file, scan, contrast)?;
+            if cli.json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&advice.to_json())?)?;
+            } else {
+                print_advice(&mut out, &advice)?;
+            }
+        }
         Command::Validate { file } => {
             let report = parquet_cli::validate::validate(&file)?;
             if cli.json {
@@ -205,6 +231,66 @@ fn main() -> Result<()> {
                 writeln!(out, "{} -> {}", file.display(), target.display())?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Print the advice: what the file holds, then what could be better.
+fn print_advice(out: &mut impl Write, advice: &advise::Advice) -> Result<()> {
+    let mut facts = Table::new(vec!["file".into(), "size_bytes".into(), "rows".into()]);
+    facts.push(vec![
+        Value::String(advice.file.clone()),
+        Value::from(advice.size_bytes),
+        Value::from(advice.rows),
+    ]);
+    write_aligned(out, &facts)?;
+
+    let mut columns = Table::new(vec![
+        "column".into(),
+        "type".into(),
+        "bytes".into(),
+        "share".into(),
+        "distinct".into(),
+        "values".into(),
+        "shape".into(),
+    ]);
+    for column in &advice.columns {
+        columns.push(vec![
+            Value::String(column.name.clone()),
+            Value::String(column.data_type.clone()),
+            Value::from(column.bytes),
+            Value::String(format!("{:.1}%", column.share * 100.0)),
+            match column.distinct {
+                Some(distinct) => Value::from(distinct),
+                None => Value::Null,
+            },
+            match column.value_bytes {
+                Some(bytes) => Value::from(bytes),
+                None => Value::Null,
+            },
+            match column.structure_bytes {
+                Some(bytes) => Value::from(bytes),
+                None => Value::Null,
+            },
+        ]);
+    }
+    write_aligned(out, &columns)?;
+
+    if advice.findings.is_empty() {
+        writeln!(out, "\nnothing to complain about")?;
+        return Ok(());
+    }
+    writeln!(out)?;
+    for finding in &advice.findings {
+        let column = match &finding.column {
+            Some(column) => format!("{column}: "),
+            None => String::new(),
+        };
+        writeln!(
+            out,
+            "{:>7}  {:<20} {}{}",
+            finding.severity, finding.rule, column, finding.message
+        )?;
     }
     Ok(())
 }

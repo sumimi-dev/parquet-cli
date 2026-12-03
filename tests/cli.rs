@@ -10,6 +10,7 @@ use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 
+use parquet_cli::advise;
 use parquet_cli::meta;
 use parquet_cli::output::Format;
 use parquet_cli::rows;
@@ -209,4 +210,97 @@ fn json_lines_keep_the_types() {
     let first: serde_json::Value = serde_json::from_str(lines[0]).expect("valid JSON");
     assert_eq!(first["id"], 1);
     assert_eq!(first["score"], 1.5);
+}
+
+/// A file whose columns are there to be complained about.
+fn advice_fixture(directory: &Path) -> PathBuf {
+    let schema = Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("ratio", DataType::Float64, false),
+        Field::new("note", DataType::Utf8, true),
+        Field::new("kind", DataType::Utf8, false),
+    ]);
+
+    let ids: ArrayRef = Arc::new(Int64Array::from(vec![1i64, 2, 3]));
+    let ratios: ArrayRef = Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0]));
+    let notes: ArrayRef = Arc::new(StringArray::from(vec![None::<&str>, None, None]));
+    let kinds: ArrayRef = Arc::new(StringArray::from(vec!["a", "a", "a"]));
+    let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![ids, ratios, notes, kinds])
+        .expect("the batch matches the schema");
+
+    let path = directory.join("advice.parquet");
+    let file = File::create(&path).expect("create the fixture");
+    let mut writer = ArrowWriter::try_new(file, Arc::new(schema), None).expect("the writer opens");
+    writer.write(&batch).expect("write the batch");
+    writer.close().expect("close the file");
+    path
+}
+
+#[test]
+fn the_advice_finds_the_wide_types() {
+    let directory = temporary_directory("advice");
+    let path = advice_fixture(&directory);
+
+    let advice = advise::advise(&path, false, None).expect("the advice is readable");
+    let rules: Vec<&str> = advice.findings.iter().map(|finding| finding.rule).collect();
+
+    assert!(rules.contains(&"type-too-wide"), "{rules:?}");
+    assert!(rules.contains(&"mostly-null"), "{rules:?}");
+    assert!(rules.contains(&"constant-column"), "{rules:?}");
+
+    let wide = advice
+        .findings
+        .iter()
+        .find(|finding| finding.rule == "type-too-wide")
+        .expect("a type that is too wide");
+    assert_eq!(wide.column.as_deref(), Some("id"));
+}
+
+#[test]
+fn the_advice_says_how_big_each_column_is() {
+    let directory = temporary_directory("advice-share");
+    let path = advice_fixture(&directory);
+
+    let advice = advise::advise(&path, false, None).expect("the advice is readable");
+    assert_eq!(advice.columns.len(), 4);
+    let total: f64 = advice.columns.iter().map(|column| column.share).sum();
+    assert!(total > 0.0 && total <= 1.0, "the shares add up: {total}");
+}
+
+#[test]
+fn the_contrast_says_what_the_values_cost() {
+    let directory = temporary_directory("advice-contrast");
+    let path = advice_fixture(&directory);
+
+    let advice = advise::advise(&path, false, Some(1)).expect("the advice is readable");
+    let measured = advice
+        .columns
+        .iter()
+        .find(|column| column.value_bytes.is_some())
+        .expect("one column was measured");
+
+    assert!(measured.value_bytes.unwrap_or(0) >= 0);
+    assert!(measured.structure_bytes.is_some());
+    assert!(advice
+        .findings
+        .iter()
+        .any(|finding| finding.rule == "value-vs-structure"));
+}
+
+#[test]
+fn the_command_line_prints_the_advice() {
+    let directory = temporary_directory("advice-cli");
+    let path = advice_fixture(&directory);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
+        .args(["advise"])
+        .arg(&path)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "the command failed");
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    assert!(
+        text.contains("type-too-wide"),
+        "the advice is printed: {text}"
+    );
 }

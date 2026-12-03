@@ -1,6 +1,6 @@
 [package]
 name = "parquet-cli"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -31,6 +31,9 @@ parquet = { version = "60", features = ["arrow"] }
 # `parquet` crate above, so there is one Arrow in the build.
 arrow-array = "60"
 arrow-schema = "60"
+# `take` with an index of zeros turns a column into a constant one, which is
+# how the contrast measures what a column's values cost.
+arrow-select = "60"
 
 [profile.release]
 opt-level = 3

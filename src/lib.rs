@@ -5,6 +5,7 @@
 //! head). Everything is non-interactive and every command has a JSON form,
 //! because the caller is usually a program, not a person.
 
+pub mod advise;
 pub mod meta;
 pub mod output;
 pub mod rows;

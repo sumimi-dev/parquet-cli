@@ -22,21 +22,110 @@ pub fn open(path: &Path) -> Result<Arc<ParquetMetaData>> {
     Ok(builder.metadata().clone())
 }
 
+/// What the footer says about the file as a whole.
+#[derive(Clone, Debug)]
+pub struct FileFacts {
+    /// The path, as it was given.
+    pub path: String,
+    /// How many bytes the file is.
+    pub size_bytes: u64,
+    /// How many rows it holds.
+    pub rows: i64,
+    /// How many row groups it has.
+    pub row_groups: usize,
+    /// How many leaf columns it has.
+    pub columns: usize,
+    /// How many rows each row group holds.
+    pub row_group_rows: Vec<i64>,
+    /// The bytes the column chunks take.
+    pub column_bytes: i64,
+    /// The bytes the footer takes (the file minus the column chunks).
+    pub footer_bytes: i64,
+    /// Who wrote the file.
+    pub created_by: Option<String>,
+    /// The Parquet format version.
+    pub format_version: i32,
+    /// The compressions the columns use.
+    pub compressions: Vec<String>,
+    /// The encodings the pages use.
+    pub encodings: Vec<String>,
+    /// The key-value metadata the writer left behind.
+    pub key_value_metadata: Vec<Value>,
+}
+
+/// What the footer says about one column.
+#[derive(Clone, Debug)]
+pub struct ColumnFacts {
+    /// The name of the leaf column (its path, when it is nested).
+    pub name: String,
+    /// The type a person reads: the logical type when the file has one, the
+    /// Arrow type when it does not but the Arrow schema is there, the physical
+    /// type when there is nothing better.
+    pub data_type: String,
+    /// The physical type (`INT64`, `BYTE_ARRAY`, …).
+    pub physical_type: String,
+    /// The logical type, when the file carries one.
+    pub logical_type: String,
+    /// The compression the column was written with.
+    pub compression: String,
+    /// The encodings its pages use.
+    pub encodings: Vec<String>,
+    /// How many values there are (nulls included).
+    pub num_values: i64,
+    /// How many of them are null.
+    pub null_count: u64,
+    /// The smallest value, when the footer has it.
+    pub min: Option<Value>,
+    /// The largest value, when the footer has it.
+    pub max: Option<Value>,
+    /// How many bytes the column takes in the file.
+    pub compressed_size: i64,
+    /// How many bytes the values take before compression.
+    pub uncompressed_size: i64,
+    /// The distinct values, when the file was read to count them.
+    pub distinct_count: Option<u64>,
+}
+
 /// File-level facts: size, rows, row groups, who wrote it.
 pub fn facts(path: &Path) -> Result<Value> {
+    let file = file_facts(path)?;
+    Ok(json!({
+        "file": file.path,
+        "size_bytes": file.size_bytes,
+        "rows": file.rows,
+        "row_groups": file.row_groups,
+        "columns": file.columns,
+        "format_version": file.format_version,
+        "created_by": file.created_by,
+        "bytes_per_row": if file.rows > 0 {
+            file.size_bytes as f64 / file.rows as f64
+        } else {
+            0.0
+        },
+        "column_bytes": file.column_bytes,
+        "footer_bytes": file.footer_bytes,
+        "compressions": file.compressions,
+        "encodings": file.encodings,
+        "key_value_metadata": file.key_value_metadata,
+        "row_group_rows": file.row_group_rows,
+    }))
+}
+
+/// The footer, read as facts.
+pub fn file_facts(path: &Path) -> Result<FileFacts> {
     let metadata = open(path)?;
     let file = metadata.file_metadata();
-    let size = std::fs::metadata(path)?.len();
+    let size_bytes = std::fs::metadata(path)?.len();
     let rows = file.num_rows();
 
     let mut compressions = BTreeSet::new();
     let mut encodings = BTreeSet::new();
+    let mut column_bytes = 0i64;
     for group in metadata.row_groups() {
         for chunk in group.columns() {
             compressions.insert(format!("{}", chunk.compression_codec()));
-            for encoding in chunk.encodings() {
-                encodings.insert(format!("{encoding}"));
-            }
+            encodings.extend(chunk.encodings().map(|encoding| format!("{encoding}")));
+            column_bytes += chunk.compressed_size();
         }
     }
 
@@ -55,34 +144,25 @@ pub fn facts(path: &Path) -> Result<Value> {
         })
         .unwrap_or_default();
 
-    let row_groups: Vec<Value> = metadata
-        .row_groups()
-        .iter()
-        .enumerate()
-        .map(|(index, group)| {
-            json!({
-                "index": index,
-                "rows": group.num_rows(),
-                "compressed_size": group.compressed_size(),
-                "uncompressed_size": group.total_byte_size(),
-            })
-        })
-        .collect();
-
-    Ok(json!({
-        "file": path.display().to_string(),
-        "size_bytes": size,
-        "rows": rows,
-        "row_groups": metadata.row_groups().len(),
-        "columns": metadata.file_metadata().schema_descr().num_columns(),
-        "format_version": file.version(),
-        "created_by": file.created_by(),
-        "bytes_per_row": if rows > 0 { size as f64 / rows as f64 } else { 0.0 },
-        "compressions": compressions.into_iter().collect::<Vec<_>>(),
-        "encodings": encodings.into_iter().collect::<Vec<_>>(),
-        "key_value_metadata": key_value_metadata,
-        "row_group_detail": row_groups,
-    }))
+    Ok(FileFacts {
+        path: path.display().to_string(),
+        size_bytes,
+        rows,
+        row_groups: metadata.row_groups().len(),
+        columns: metadata.file_metadata().schema_descr().num_columns(),
+        row_group_rows: metadata
+            .row_groups()
+            .iter()
+            .map(|group| group.num_rows())
+            .collect(),
+        column_bytes,
+        footer_bytes: size_bytes as i64 - column_bytes,
+        created_by: file.created_by().map(|text| text.to_string()),
+        format_version: file.version(),
+        compressions: compressions.into_iter().collect(),
+        encodings: encodings.into_iter().collect(),
+        key_value_metadata,
+    })
 }
 
 /// The schema, as Arrow sees it.
@@ -122,7 +202,7 @@ pub fn schema_lines(path: &Path) -> Result<Vec<(String, String, bool)>> {
 /// Per-column statistics, taken from the footer.
 ///
 /// With `scan`, the file is also read so the distinct counts are exact.
-pub fn columns(path: &Path, scan: bool) -> Result<Value> {
+pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
     let metadata = open(path)?;
     let arrow_types = arrow_leaf_types(path)?;
 
@@ -142,10 +222,8 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         .map(|column| column.path().string())
         .collect();
 
-    let mut out = Vec::new();
-    // Gather per column across row groups.
     let mut per_column: BTreeMap<usize, ColumnStats> = BTreeMap::new();
-    for (group_index, group) in metadata.row_groups().iter().enumerate() {
+    for group in metadata.row_groups() {
         for (position, chunk) in group.columns().iter().enumerate() {
             let stats = per_column.entry(position).or_insert_with(|| ColumnStats {
                 path: chunk.column_path().string(),
@@ -163,110 +241,137 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
                 max: None,
                 compressed_size: 0,
                 uncompressed_size: 0,
-                row_groups: Vec::new(),
             });
             stats
                 .encodings
-                .extend(chunk.encodings().map(|e| format!("{e}")));
+                .extend(chunk.encodings().map(|encoding| format!("{encoding}")));
             stats.num_values += chunk.num_values();
             stats.compressed_size += chunk.compressed_size();
             stats.uncompressed_size += chunk.uncompressed_size();
-            let mut group_min = Value::Null;
-            let mut group_max = Value::Null;
             if let Some(statistics) = chunk.statistics() {
                 stats.null_count += statistics.null_count_opt().unwrap_or(0);
                 let (min, max) = bounds(statistics);
-                group_min = min.clone().unwrap_or(Value::Null);
-                group_max = max.clone().unwrap_or(Value::Null);
                 stats.min = merge_min(stats.min.take(), min);
                 stats.max = merge_max(stats.max.take(), max);
             }
-            stats.row_groups.push(json!({
-                "index": group_index,
-                "rows": group.num_rows(),
-                "min": group_min,
-                "max": group_max,
-            }));
         }
     }
 
+    let mut facts = Vec::new();
     for (position, stats) in per_column.iter() {
         let name = leaf_names
             .get(*position)
             .cloned()
             .unwrap_or_else(|| stats.path.clone());
+        // The Arrow type reads best (`utf8`, `decimal128(21,1)`); the logical
+        // type is the writer's own wording, and the physical type is the
+        // fallback when there is no Arrow schema to go by.
+        let data_type = arrow_types
+            .get(&stats.path)
+            .cloned()
+            .or_else(|| {
+                if stats.logical_type != "-" {
+                    Some(stats.logical_type.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| stats.physical_type.clone());
+        facts.push(ColumnFacts {
+            name,
+            data_type,
+            physical_type: stats.physical_type.clone(),
+            logical_type: stats.logical_type.clone(),
+            compression: stats.compression.clone(),
+            encodings: stats.encodings.iter().cloned().collect(),
+            num_values: stats.num_values,
+            null_count: stats.null_count,
+            min: stats.min.clone(),
+            max: stats.max.clone(),
+            compressed_size: stats.compressed_size,
+            uncompressed_size: stats.uncompressed_size,
+            distinct_count: distinct_counts
+                .as_ref()
+                .and_then(|sets| sets.get(*position))
+                .map(|set| set.len() as u64),
+        });
+    }
+    Ok(facts)
+}
+
+/// Per-column statistics as JSON.
+pub fn columns(path: &Path, scan: bool) -> Result<Value> {
+    let file = file_facts(path)?;
+    let facts = column_facts(path, scan)?;
+
+    let mut out = Vec::new();
+    for column in facts {
         let mut object = Map::new();
-        object.insert("name".into(), Value::String(name));
-        object.insert("path".into(), Value::String(stats.path.clone()));
+        object.insert("name".into(), Value::String(column.name.clone()));
+        object.insert("type".into(), Value::String(column.data_type.clone()));
         object.insert(
             "physical_type".into(),
-            Value::String(stats.physical_type.clone()),
+            Value::String(column.physical_type.clone()),
         );
         object.insert(
             "logical_type".into(),
-            Value::String(stats.logical_type.clone()),
+            Value::String(column.logical_type.clone()),
         );
-        // The type a person reads: the logical type when the file carries
-        // one, the Arrow type when it does not but the Arrow schema is
-        // there (DuckDB's writer leaves the logical type out), and the
-        // physical type when there is nothing better.
-        let readable = if stats.logical_type != "-" {
-            stats.logical_type.clone()
-        } else {
-            arrow_types
-                .get(&stats.path)
-                .cloned()
-                .unwrap_or_else(|| stats.physical_type.clone())
-        };
-        object.insert("type".into(), Value::String(readable));
         object.insert(
             "compression".into(),
-            Value::String(stats.compression.clone()),
+            Value::String(column.compression.clone()),
         );
         object.insert(
             "encodings".into(),
             Value::Array(
-                stats
+                column
                     .encodings
                     .iter()
-                    .map(|e| Value::String(e.clone()))
+                    .map(|encoding| Value::String(encoding.clone()))
                     .collect(),
             ),
         );
-        object.insert("num_values".into(), json!(stats.num_values));
-        object.insert("null_count".into(), json!(stats.null_count));
-        object.insert("min".into(), stats.min.clone().unwrap_or(Value::Null));
-        object.insert("max".into(), stats.max.clone().unwrap_or(Value::Null));
-        object.insert("compressed_size".into(), json!(stats.compressed_size));
-        object.insert("uncompressed_size".into(), json!(stats.uncompressed_size));
+        object.insert("num_values".into(), json!(column.num_values));
+        object.insert("null_count".into(), json!(column.null_count));
+        object.insert("min".into(), column.min.clone().unwrap_or(Value::Null));
+        object.insert("max".into(), column.max.clone().unwrap_or(Value::Null));
+        object.insert("compressed_size".into(), json!(column.compressed_size));
+        object.insert("uncompressed_size".into(), json!(column.uncompressed_size));
+        object.insert(
+            "share".into(),
+            json!(if file.size_bytes > 0 {
+                column.compressed_size as f64 / file.size_bytes as f64
+            } else {
+                0.0
+            }),
+        );
         object.insert(
             "ratio".into(),
-            json!(if stats.uncompressed_size > 0 {
-                stats.compressed_size as f64 / stats.uncompressed_size as f64
+            json!(if column.uncompressed_size > 0 {
+                column.compressed_size as f64 / column.uncompressed_size as f64
             } else {
                 0.0
             }),
         );
         object.insert(
             "bytes_per_value".into(),
-            json!(if stats.num_values > 0 {
-                stats.compressed_size as f64 / stats.num_values as f64
+            json!(if column.num_values > 0 {
+                column.compressed_size as f64 / column.num_values as f64
             } else {
                 0.0
             }),
         );
-        if let Some(distinct) = &distinct_counts {
-            object.insert(
-                "distinct_count".into(),
-                json!(distinct.get(*position).map(|set| set.len()).unwrap_or(0)),
-            );
+        if let Some(distinct) = column.distinct_count {
+            object.insert("distinct_count".into(), json!(distinct));
         }
-        object.insert("row_groups".into(), Value::Array(stats.row_groups.clone()));
         out.push(Value::Object(object));
     }
 
     Ok(json!({
         "file": path.display().to_string(),
+        "size_bytes": file.size_bytes,
+        "column_bytes": file.column_bytes,
+        "footer_bytes": file.footer_bytes,
         "columns": out,
     }))
 }
@@ -324,11 +429,10 @@ struct ColumnStats {
     max: Option<Value>,
     compressed_size: i64,
     uncompressed_size: i64,
-    row_groups: Vec<Value>,
 }
 
 /// Read the file and count the distinct values of every column.
-fn scan_distinct(path: &Path) -> Result<Vec<HashSet<String>>> {
+pub fn scan_distinct(path: &Path) -> Result<Vec<HashSet<String>>> {
     let file = File::open(path)?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)?
         .with_batch_size(8192)

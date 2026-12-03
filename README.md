@@ -22,6 +22,7 @@ pqt info events.parquet          # size, rows, row groups, who wrote it
 pqt schema events.parquet        # the columns and their types
 pqt columns events.parquet       # per-column statistics
 pqt columns events.parquet --scan  # ... and the exact distinct counts
+pqt advise events.parquet        # what could be better about this file
 pqt head events.parquet -n 5     # the first rows
 pqt cat a.parquet b.parquet      # the rows of several files
 pqt validate events.parquet      # is the file sound?
@@ -52,6 +53,37 @@ pqt --json info events.parquet
 `pqt head --format jsonl` keeps the types of the values (numbers stay
 numbers), which is what a program wants; `--format csv` and `--format table`
 are there for a person.
+
+### Advising on a file
+
+`pqt advise` looks at the data and says what could be better. It reads the
+footer only, so it is cheap:
+
+```sh
+pqt advise events.parquet
+```
+
+```
+column   type              bytes   share  distinct
+id       int64             401360  39.3%  100000
+country  utf8              3437    0.3%   7
+score    decimal128(21,1)  525980  51.5%  100000
+
+warning  type-too-wide        score: 精度 21 > 18 ⇒ 一个值 16 字节；用得着那么多位吗
+warning  column-dominates     score: 这一列占了全文件的 51.5%（525980 字节）
+```
+
+The rules it knows: a type that is wider than the values need, a string column
+whose values repeat but that was written without a dictionary, a column that
+takes most of the file, a column that is mostly empty, a column whose values
+are all the same, row groups that are too small, and a footer that takes a
+big share of the file.
+
+`--scan` reads the data as well, so the advice can use the distinct values.
+`--contrast N` goes one step further: it rewrites the `N` largest columns with
+a constant in them, so the difference in size says whether a column is
+expensive because of its values or because of its shape. That costs a rewrite
+of the file, so it is opt-in.
 
 ### Checking a file
 
