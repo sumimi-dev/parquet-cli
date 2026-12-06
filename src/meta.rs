@@ -39,8 +39,17 @@ pub struct FileFacts {
     pub row_group_rows: Vec<i64>,
     /// The bytes the column chunks take.
     pub column_bytes: i64,
-    /// The bytes the footer takes (the file minus the column chunks).
+    /// The bytes after the data: the metadata, the page index, and the
+    /// magic. This is what a reader fetches before it can read anything.
     pub footer_bytes: i64,
+    /// The bytes the metadata itself takes (the tail of the file).
+    pub metadata_bytes: i64,
+    /// The bytes each row group takes.
+    pub row_group_bytes: Vec<i64>,
+    /// What one lookup reads, typically: the footer plus one row group.
+    pub lookup_reads_typical: i64,
+    /// What one lookup reads at worst: the footer plus the largest row group.
+    pub lookup_reads_worst: i64,
     /// Who wrote the file.
     pub created_by: Option<String>,
     /// The Parquet format version.
@@ -84,6 +93,21 @@ pub struct ColumnFacts {
     pub uncompressed_size: i64,
     /// The distinct values, when the file was read to count them.
     pub distinct_count: Option<u64>,
+    /// The statistics of each row group: what a reader uses to skip one.
+    pub row_groups: Vec<GroupStat>,
+}
+
+/// What one row group holds of one column.
+#[derive(Clone, Debug)]
+pub struct GroupStat {
+    /// Which row group this is.
+    pub index: usize,
+    /// How many rows it holds.
+    pub rows: i64,
+    /// The smallest value in it.
+    pub min: Option<Value>,
+    /// The largest value in it.
+    pub max: Option<Value>,
 }
 
 /// File-level facts: size, rows, row groups, who wrote it.
@@ -104,6 +128,23 @@ pub fn facts(path: &Path) -> Result<Value> {
         },
         "column_bytes": file.column_bytes,
         "footer_bytes": file.footer_bytes,
+        "metadata_bytes": file.metadata_bytes,
+        "row_group_bytes": file.row_group_bytes,
+        "lookup_reads_typical": file.lookup_reads_typical,
+        "lookup_reads_worst": file.lookup_reads_worst,
+        "rows_per_group": {
+            "min": file.row_group_rows.iter().copied().min().unwrap_or(0),
+            "max": file.row_group_rows.iter().copied().max().unwrap_or(0),
+            "average": if file.row_group_rows.is_empty() {
+                0
+            } else {
+                file.rows / file.row_groups as i64
+            },
+            "even": file
+                .row_group_rows
+                .iter()
+                .all(|rows| *rows == file.row_group_rows[0]),
+        },
         "compressions": file.compressions,
         "encodings": file.encodings,
         "key_value_metadata": file.key_value_metadata,
@@ -121,12 +162,16 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
     let mut compressions = BTreeSet::new();
     let mut encodings = BTreeSet::new();
     let mut column_bytes = 0i64;
+    let mut row_group_bytes = Vec::new();
     for group in metadata.row_groups() {
+        let mut group_bytes = 0i64;
         for chunk in group.columns() {
             compressions.insert(format!("{}", chunk.compression_codec()));
             encodings.extend(chunk.encodings().map(|encoding| format!("{encoding}")));
-            column_bytes += chunk.compressed_size();
+            group_bytes += chunk.compressed_size();
         }
+        column_bytes += group_bytes;
+        row_group_bytes.push(group_bytes);
     }
 
     let key_value_metadata: Vec<Value> = file
@@ -144,6 +189,15 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
         })
         .unwrap_or_default();
 
+    let footer_bytes = size_bytes as i64 - column_bytes;
+    let metadata_bytes = metadata_size(path).unwrap_or(footer_bytes);
+    let typical_group = if row_group_bytes.is_empty() {
+        0
+    } else {
+        row_group_bytes.iter().sum::<i64>() / row_group_bytes.len() as i64
+    };
+    let largest_group = row_group_bytes.iter().copied().max().unwrap_or(0);
+
     Ok(FileFacts {
         path: path.display().to_string(),
         size_bytes,
@@ -156,13 +210,38 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
             .map(|group| group.num_rows())
             .collect(),
         column_bytes,
-        footer_bytes: size_bytes as i64 - column_bytes,
+        footer_bytes,
+        metadata_bytes,
+        row_group_bytes,
+        lookup_reads_typical: footer_bytes + typical_group,
+        lookup_reads_worst: footer_bytes + largest_group,
         created_by: file.created_by().map(|text| text.to_string()),
         format_version: file.version(),
         compressions: compressions.into_iter().collect(),
         encodings: encodings.into_iter().collect(),
         key_value_metadata,
     })
+}
+
+/// How many bytes the metadata at the end of the file takes.
+///
+/// A Parquet file ends with the metadata, its length as four little-endian
+/// bytes, and the magic `PAR1`.
+fn metadata_size(path: &Path) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size < 8 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(size - 8)).ok()?;
+    let mut tail = [0u8; 8];
+    file.read_exact(&mut tail).ok()?;
+    if &tail[4..8] != b"PAR1" {
+        return None;
+    }
+    let length = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as i64;
+    Some(length + 8)
 }
 
 /// The schema, as Arrow sees it.
@@ -223,7 +302,7 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
         .collect();
 
     let mut per_column: BTreeMap<usize, ColumnStats> = BTreeMap::new();
-    for group in metadata.row_groups() {
+    for (group_index, group) in metadata.row_groups().iter().enumerate() {
         for (position, chunk) in group.columns().iter().enumerate() {
             let stats = per_column.entry(position).or_insert_with(|| ColumnStats {
                 path: chunk.column_path().string(),
@@ -241,6 +320,7 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
                 max: None,
                 compressed_size: 0,
                 uncompressed_size: 0,
+                row_groups: Vec::new(),
             });
             stats
                 .encodings
@@ -248,12 +328,30 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
             stats.num_values += chunk.num_values();
             stats.compressed_size += chunk.compressed_size();
             stats.uncompressed_size += chunk.uncompressed_size();
+            let mut group_min = Value::Null;
+            let mut group_max = Value::Null;
             if let Some(statistics) = chunk.statistics() {
                 stats.null_count += statistics.null_count_opt().unwrap_or(0);
                 let (min, max) = bounds(statistics);
+                group_min = min.clone().unwrap_or(Value::Null);
+                group_max = max.clone().unwrap_or(Value::Null);
                 stats.min = merge_min(stats.min.take(), min);
                 stats.max = merge_max(stats.max.take(), max);
             }
+            stats.row_groups.push(GroupStat {
+                index: group_index,
+                rows: group.num_rows(),
+                min: if group_min.is_null() {
+                    None
+                } else {
+                    Some(group_min)
+                },
+                max: if group_max.is_null() {
+                    None
+                } else {
+                    Some(group_max)
+                },
+            });
         }
     }
 
@@ -294,6 +392,7 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
                 .as_ref()
                 .and_then(|sets| sets.get(*position))
                 .map(|set| set.len() as u64),
+            row_groups: stats.row_groups.clone(),
         });
     }
     Ok(facts)
@@ -364,6 +463,19 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         if let Some(distinct) = column.distinct_count {
             object.insert("distinct_count".into(), json!(distinct));
         }
+        let row_groups: Vec<Value> = column
+            .row_groups
+            .iter()
+            .map(|group| {
+                json!({
+                    "index": group.index,
+                    "rows": group.rows,
+                    "min": group.min.clone().unwrap_or(Value::Null),
+                    "max": group.max.clone().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        object.insert("row_groups".into(), Value::Array(row_groups));
         out.push(Value::Object(object));
     }
 
@@ -372,6 +484,23 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         "size_bytes": file.size_bytes,
         "column_bytes": file.column_bytes,
         "footer_bytes": file.footer_bytes,
+        "metadata_bytes": file.metadata_bytes,
+        "row_group_bytes": file.row_group_bytes,
+        "lookup_reads_typical": file.lookup_reads_typical,
+        "lookup_reads_worst": file.lookup_reads_worst,
+        "rows_per_group": {
+            "min": file.row_group_rows.iter().copied().min().unwrap_or(0),
+            "max": file.row_group_rows.iter().copied().max().unwrap_or(0),
+            "average": if file.row_group_rows.is_empty() {
+                0
+            } else {
+                file.rows / file.row_groups as i64
+            },
+            "even": file
+                .row_group_rows
+                .iter()
+                .all(|rows| *rows == file.row_group_rows[0]),
+        },
         "columns": out,
     }))
 }
@@ -429,6 +558,7 @@ struct ColumnStats {
     max: Option<Value>,
     compressed_size: i64,
     uncompressed_size: i64,
+    row_groups: Vec<GroupStat>,
 }
 
 /// Read the file and count the distinct values of every column.

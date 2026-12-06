@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 use parquet_cli::advise;
+use parquet_cli::bench;
 use parquet_cli::compare;
 use parquet_cli::meta;
 use parquet_cli::output::{write_aligned, write_table, Format, Table};
@@ -37,6 +38,12 @@ enum Command {
     Info {
         /// The Parquet file.
         file: PathBuf,
+        /// Also say what one lookup reads: the footer plus one row group.
+        #[arg(long)]
+        lookup_cost: bool,
+        /// Also list the row groups, with their sizes.
+        #[arg(long)]
+        row_groups: bool,
     },
 
     /// The schema of the file.
@@ -88,6 +95,19 @@ enum Command {
         contrast: Option<usize>,
     },
 
+    /// Write the file again with other settings, and say what it cost.
+    Bench {
+        /// The Parquet file.
+        file: PathBuf,
+        /// A setting to change: `zstd:19`, `row-group:1000`, `dictionary:off`,
+        /// `page-size:65536`, `data-page:v2`, `encoding:delta`.
+        #[arg(long = "with", value_name = "SETTING")]
+        settings: Vec<String>,
+        /// Try one setting at a time, from the file's own settings.
+        #[arg(long)]
+        sweep: bool,
+    },
+
     /// Compare several files with each other.
     Compare {
         /// The Parquet files, or the directories holding them.
@@ -118,12 +138,22 @@ fn main() -> Result<()> {
     let mut out = std::io::stdout().lock();
 
     match cli.command {
-        Command::Info { file } => {
+        Command::Info {
+            file,
+            lookup_cost,
+            row_groups,
+        } => {
             let facts = meta::facts(&file)?;
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&facts)?)?;
             } else {
                 print_facts(&mut out, &facts)?;
+                if lookup_cost {
+                    print_lookup_cost(&mut out, &facts)?;
+                }
+                if row_groups {
+                    print_row_groups(&mut out, &facts)?;
+                }
             }
         }
         Command::Schema { file } => {
@@ -195,6 +225,18 @@ fn main() -> Result<()> {
                 print_advice(&mut out, &advice)?;
             }
         }
+        Command::Bench {
+            file,
+            settings,
+            sweep,
+        } => {
+            let result = bench::bench(&file, &settings, sweep)?;
+            if cli.json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&result.to_json())?)?;
+            } else {
+                print_bench(&mut out, &result)?;
+            }
+        }
         Command::Compare { files } => {
             let comparison = compare::compare(&files)?;
             if cli.json {
@@ -250,6 +292,30 @@ fn main() -> Result<()> {
                 writeln!(out, "{} -> {}", file.display(), target.display())?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Print the bench: what the file weighs, and what it weighs again.
+fn print_bench(out: &mut impl Write, result: &bench::Bench) -> Result<()> {
+    let mut facts = Table::new(vec!["file".into(), "original_bytes".into()]);
+    facts.push(vec![
+        Value::String(result.file.clone()),
+        Value::from(result.original_bytes),
+    ]);
+    write_aligned(out, &facts)?;
+
+    for run in &result.runs {
+        let difference = run.bytes as i64 - result.original_bytes as i64;
+        let share = difference as f64 / result.original_bytes as f64;
+        writeln!(out)?;
+        writeln!(out, "{}  ({})", run.label, run.settings)?;
+        writeln!(out, "  rewritten     {} bytes", run.bytes)?;
+        writeln!(
+            out,
+            "  difference    {difference} bytes ({:+.1}%)",
+            share * 100.0
+        )?;
     }
     Ok(())
 }
@@ -375,6 +441,76 @@ fn format_for(json: bool, format: Format) -> Format {
     }
 }
 
+/// Print what one lookup reads: the footer, plus one row group.
+fn print_lookup_cost(out: &mut impl Write, facts: &Value) -> Result<()> {
+    let groups: Vec<i64> = facts["row_group_bytes"]
+        .as_array()
+        .map(|values| values.iter().filter_map(|value| value.as_i64()).collect())
+        .unwrap_or_default();
+    let typical = groups.iter().copied().sum::<i64>() / groups.len().max(1) as i64;
+    let largest = groups.iter().copied().max().unwrap_or(0);
+
+    writeln!(out)?;
+    writeln!(out, "what one lookup reads:")?;
+    writeln!(
+        out,
+        "  the footer      {} bytes (every reader pays this first)",
+        facts["footer_bytes"]
+    )?;
+    writeln!(
+        out,
+        "  one row group   {typical} bytes (average), {largest} bytes (largest)"
+    )?;
+    writeln!(
+        out,
+        "  ⇒ typical       {} bytes, worst {} bytes",
+        facts["lookup_reads_typical"], facts["lookup_reads_worst"]
+    )?;
+    let rows = &facts["rows_per_group"];
+    writeln!(
+        out,
+        "  rows per group  {} (average), {} to {} ({})",
+        rows["average"],
+        rows["min"],
+        rows["max"],
+        if rows["even"] == true {
+            "even"
+        } else {
+            "not even"
+        }
+    )?;
+    Ok(())
+}
+
+/// Print the row groups, with their sizes.
+fn print_row_groups(out: &mut impl Write, facts: &Value) -> Result<()> {
+    let rows: Vec<i64> = facts["row_group_rows"]
+        .as_array()
+        .map(|values| values.iter().filter_map(|value| value.as_i64()).collect())
+        .unwrap_or_default();
+    let bytes: Vec<i64> = facts["row_group_bytes"]
+        .as_array()
+        .map(|values| values.iter().filter_map(|value| value.as_i64()).collect())
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut table = Table::new(vec!["row_group".into(), "rows".into(), "bytes".into()]);
+    for (index, rows) in rows.iter().enumerate() {
+        table.push(vec![
+            Value::from(index),
+            Value::from(*rows),
+            Value::from(bytes.get(index).copied().unwrap_or(0)),
+        ]);
+    }
+    writeln!(out)?;
+    write_aligned(out, &table)?;
+    if rows.len() > 50 {
+        writeln!(out, "… {} more row groups", rows.len() - 50)?;
+    }
+    Ok(())
+}
+
 /// Print the file's facts as `key: value` lines.
 fn print_facts(out: &mut impl Write, facts: &Value) -> Result<()> {
     let mut pairs: Vec<(String, Value)> = Vec::new();
@@ -384,6 +520,8 @@ fn print_facts(out: &mut impl Write, facts: &Value) -> Result<()> {
         "rows",
         "row_groups",
         "columns",
+        "footer_bytes",
+        "metadata_bytes",
         "format_version",
         "created_by",
         "bytes_per_row",

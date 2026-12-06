@@ -19,6 +19,9 @@ The binary is called `pqt`.
 
 ```sh
 pqt info events.parquet          # size, rows, row groups, who wrote it
+pqt info events.parquet --lookup-cost  # what one lookup reads
+pqt info events.parquet --row-groups  # the row groups, with their sizes
+pqt bench events.parquet --with "zstd:19"  # what it would weigh written that way
 pqt schema events.parquet        # the columns and their types
 pqt columns events.parquet       # per-column statistics
 pqt columns events.parquet --scan  # ... and the exact distinct counts
@@ -54,6 +57,56 @@ pqt --json info events.parquet
 `pqt head --format jsonl` keeps the types of the values (numbers stay
 numbers), which is what a program wants; `--format csv` and `--format table`
 are there for a person.
+
+### What one lookup reads
+
+A reader pays the footer before it can read anything, and then it reads one
+row group. `pqt info --lookup-cost` says what that costs.
+
+```sh
+pqt info events.parquet --lookup-cost
+```
+
+```
+file            /tmp/cols.parquet
+size_bytes      1021553
+rows            100000
+row_groups      10
+columns         4
+footer_bytes    25830
+metadata_bytes  4716
+
+what one lookup reads:
+  the footer      25830 bytes (every reader pays this first)
+  one row group   99572 bytes (average), 102166 bytes (largest)
+  ⇒ typical       125402 bytes, worst 127996 bytes
+  rows per group  10000 (average), 7840 to 10240 (not even)
+```
+
+`--row-groups` lists the row groups with their sizes, and `pqt columns` reports
+the min and max of every column in every row group — the numbers a reader uses
+to skip a group it does not need.
+
+### Writing it again, and saying what it cost
+
+A compression experiment is one question: *what would this file weigh if it
+were written this way?* `pqt bench` answers it.
+
+```sh
+pqt bench events.parquet --with "zstd:19" --with "row-group:1000"
+```
+
+```
+the settings you asked for  (ZSTD(ZstdLevel(19)), row-group:1000, dictionary:on, data-page:v1)
+  rewritten     792550 bytes
+  difference    -229003 bytes (-22.4%)
+```
+
+The settings it understands are `zstd:19` (any compression with its level),
+`row-group:1000`, `dictionary:off`, `page-size:65536`, `data-page:v2` and
+`encoding:delta`. `--sweep` tries one setting at a time, starting from the
+file's own, and reports what each weighs. The file being read is never
+touched.
 
 ### Advising on a file
 

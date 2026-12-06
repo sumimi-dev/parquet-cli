@@ -11,6 +11,7 @@ use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 
 use parquet_cli::advise;
+use parquet_cli::bench;
 use parquet_cli::compare;
 use parquet_cli::meta;
 use parquet_cli::output::Format;
@@ -408,4 +409,83 @@ fn the_command_line_compares_the_files() {
         text.contains("column-missing"),
         "the finding is printed: {text}"
     );
+}
+
+#[test]
+fn the_lookup_cost_adds_up() {
+    let directory = temporary_directory("lookup");
+    let path = fixture(&directory);
+
+    let facts = meta::facts(&path).expect("the facts are readable");
+    let footer = facts["footer_bytes"].as_i64().expect("a footer size");
+    let typical = facts["lookup_reads_typical"]
+        .as_i64()
+        .expect("a lookup cost");
+    let worst = facts["lookup_reads_worst"].as_i64().expect("a lookup cost");
+
+    assert!(footer > 0, "the footer takes {footer} bytes");
+    assert!(typical > footer, "a lookup reads more than the footer");
+    assert!(
+        worst >= typical,
+        "the worst lookup is not cheaper than the typical one"
+    );
+}
+
+#[test]
+fn the_row_groups_carry_their_own_statistics() {
+    let directory = temporary_directory("groups");
+    let path = fixture(&directory);
+
+    let columns = meta::columns(&path, false).expect("the columns are readable");
+    let column = &columns["columns"][0];
+    let groups = column["row_groups"].as_array().expect("the row groups");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["rows"], 3);
+    assert_eq!(groups[0]["min"], 1);
+    assert_eq!(groups[0]["max"], 3);
+}
+
+#[test]
+fn the_bench_writes_the_file_again_and_says_what_it_cost() {
+    let directory = temporary_directory("bench");
+    let path = fixture(&directory);
+
+    let result = bench::bench(&path, &["zstd:19".to_string()], false).expect("the bench runs");
+    assert_eq!(result.runs.len(), 1);
+    assert!(result.runs[0].bytes > 0, "the rewritten file has bytes");
+
+    // The original is left alone.
+    let facts = meta::facts(&path).expect("the facts are readable");
+    assert_eq!(
+        facts["size_bytes"].as_u64().expect("a size"),
+        result.original_bytes
+    );
+}
+
+#[test]
+fn the_bench_understands_the_settings() {
+    let settings = bench::parse(&[
+        "zstd:19".to_string(),
+        "row-group:1000".to_string(),
+        "dictionary:off".to_string(),
+    ])
+    .expect("the settings are readable");
+    assert!(settings.row_group.is_some());
+    assert_eq!(settings.dictionary, Some(false));
+    assert!(settings.compression.is_some());
+}
+
+#[test]
+fn the_command_line_benches_the_file() {
+    let directory = temporary_directory("bench-cli");
+    let path = fixture(&directory);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
+        .args(["bench", "--with", "zstd:19"])
+        .arg(&path)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "the command failed");
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    assert!(text.contains("rewritten"), "the result is printed: {text}");
 }
