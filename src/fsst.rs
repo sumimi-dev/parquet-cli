@@ -49,7 +49,7 @@ pub fn train(values: &[String]) -> Compressor {
             (suffix, count, gain)
         })
         .collect();
-    candidates.sort_by(|left, right| right.2.cmp(&left.2));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.2));
 
     let mut builder = CompressorBuilder::new();
     let mut chosen: Vec<Vec<u8>> = Vec::new();
