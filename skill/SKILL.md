@@ -105,6 +105,30 @@ local names = pqt.list("shards/")
 local options = pqt.options()                          -- 我们认哪些设置
 ```
 
+**三个做实验要用的原语**：
+
+```lua
+-- 按文件自己的统计：一个谓词要读几个行组、几个字节
+local stats = pqt.prune("file.parquet", { column = "id", op = ">", value = 90000 })
+print(stats.groups_read, "of", stats.groups_total, "row groups")
+
+-- 按批读行（不是一行一行）
+for batch in pqt.rows("file.parquet", 4096) do
+	for _, row in batch do
+		print(row.id)
+	end
+end
+
+-- 从一张记录表写出 parquet
+pqt.write("out.parquet", { { id = 1, country = "US" } }, { compression = "zstd" })
+```
+
+**`pqt.prune` 是「实验台」与「读文件」的分界**：它给的是「**文件自己说的**」那个数
+（按统计能跳过几个行组），与任何一个引擎**实际**读了多少是两个数 ⇒ **两个数之间的差就是问题**。
+
+脚本里还有 `io` · `json` · `csv` 与 `os` 的文件那几样（Luau 自带其余标准库）。
+**要什么再加**：`re` · `http` · `datetime` 这些还没做。
+
 `script/` 里有七个能直接跑的（改着跑也行）：
 `sort-and-prune`（排序这一格）· `where-do-the-bytes-go`（钱花在哪）·
 `tune-it`（调写法比大小）· `compact-vs-scannable`（两个方向的取舍）·
@@ -116,7 +140,18 @@ local options = pqt.options()                          -- 我们认哪些设置
 - 传给脚本的参数在 `arg[1]` 起（`arg[0]` 是脚本自己）；
 - **量出来的数才是结论** —— 别用「应该会」代替 `pqt bench` 的一次。
 
-## 五 · 几条容易搞错的
+## 五 · 测试集（Lua 写的）
+
+`test/` 是测试集：**一个实验一个文件**，各自断言它量出来的东西。
+
+```sh
+cargo run --release -- test test/
+```
+
+写新的实验就照着那个样子写：一个文件、一件事、断言完打印一行 OK。
+CI 也会跑它（`cargo run --release -- test test/`）。
+
+## 六 · 几条容易搞错的
 
 - **`pqt info --lookup-cost` 的「一次查找读多少」假设文件按查询键排过**；没排过的话，
   一个谓词要读很多个行组（看 `advise` 的 `not-sorted`）。
@@ -126,7 +161,7 @@ local options = pqt.options()                          -- 我们认哪些设置
   设置之间可比，跟别的 writer 不可比。
 - **`pqt sort` 在内存里排** ⇒ 大文件要小心。
 
-## 六 · 相关
+## 七 · 相关
 
 - 词表与来历：<https://github.com/sumimi-dev/mneme/issues/320>
 - 主人开的那四条（页脚多大 · 一次查找读多少 · 每行组的统计 · 再写一遍比大小）：
