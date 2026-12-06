@@ -161,7 +161,11 @@ fn sweep_options() -> Result<Vec<Variation>> {
         ("write_bloom_filter=on", "write_bloom_filter", "on"),
         ("write_page_index=off", "write_page_index", "off"),
         ("parquet_version=v2", "parquet_version", "v2"),
-        ("data_page_row_count_limit=100000", "data_page_row_count_limit", "100000"),
+        (
+            "data_page_row_count_limit=100000",
+            "data_page_row_count_limit",
+            "100000",
+        ),
     ] {
         sweep.push((
             label.to_string(),
