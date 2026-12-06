@@ -450,7 +450,8 @@ fn the_bench_writes_the_file_again_and_says_what_it_cost() {
     let directory = temporary_directory("bench");
     let path = fixture(&directory);
 
-    let result = bench::bench(&path, &["zstd:19".to_string()], false).expect("the bench runs");
+    let result =
+        bench::bench(&path, &["zstd:19".to_string()], false, None).expect("the bench runs");
     assert_eq!(result.runs.len(), 1);
     assert!(result.runs[0].bytes > 0, "the rewritten file has bytes");
 

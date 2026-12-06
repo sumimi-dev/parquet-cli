@@ -106,6 +106,9 @@ enum Command {
         /// Try one setting at a time, from the file's own settings.
         #[arg(long)]
         sweep: bool,
+        /// Keep the rewritten file at this path.
+        #[arg(long = "out")]
+        keep: Option<PathBuf>,
     },
 
     /// Compare several files with each other.
@@ -229,8 +232,9 @@ fn main() -> Result<()> {
             file,
             settings,
             sweep,
+            keep,
         } => {
-            let result = bench::bench(&file, &settings, sweep)?;
+            let result = bench::bench(&file, &settings, sweep, keep.as_deref())?;
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&result.to_json())?)?;
             } else {

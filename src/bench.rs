@@ -202,7 +202,7 @@ pub fn parse(settings: &[String]) -> Result<Settings> {
 }
 
 /// Write the file again with these settings, and say how big it is.
-pub fn bench(path: &Path, overrides: &[String], sweep: bool) -> Result<Bench> {
+pub fn bench(path: &Path, overrides: &[String], sweep: bool, keep: Option<&Path>) -> Result<Bench> {
     let facts = meta::file_facts(path)?;
     let base = baseline(&facts);
 
@@ -219,7 +219,7 @@ pub fn bench(path: &Path, overrides: &[String], sweep: bool) -> Result<Bench> {
             "the settings you asked for".to_string()
         },
         settings: settings.describe(),
-        bytes: rewrite(path, &settings)?,
+        bytes: rewrite(path, &settings, keep)?,
     });
 
     if sweep {
@@ -229,7 +229,7 @@ pub fn bench(path: &Path, overrides: &[String], sweep: bool) -> Result<Bench> {
             runs.push(Run {
                 label,
                 settings: settings.describe(),
-                bytes: rewrite(path, &settings)?,
+                bytes: rewrite(path, &settings, None)?,
             });
         }
     }
@@ -301,7 +301,7 @@ fn merge(base: &Settings, other: &Settings) -> Settings {
 
 /// Read a file and write it again with these settings. The original is left
 /// alone.
-fn rewrite(path: &Path, settings: &Settings) -> Result<u64> {
+fn rewrite(path: &Path, settings: &Settings, keep: Option<&Path>) -> Result<u64> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .with_context(|| format!("read the footer of {}", path.display()))?;
@@ -331,7 +331,10 @@ fn rewrite(path: &Path, settings: &Settings) -> Result<u64> {
         properties = properties.set_encoding(encoding);
     }
 
-    let target = temporary_path(path);
+    let target = match keep {
+        Some(path) => path.to_path_buf(),
+        None => temporary_path(path),
+    };
     let output = File::create(&target).with_context(|| format!("create {}", target.display()))?;
     let mut writer = ArrowWriter::try_new(output, schema.clone(), Some(properties.build()))
         .context("open the writer")?;
@@ -341,7 +344,9 @@ fn rewrite(path: &Path, settings: &Settings) -> Result<u64> {
     writer.close()?;
 
     let size = std::fs::metadata(&target)?.len();
-    let _ = std::fs::remove_file(&target);
+    if keep.is_none() {
+        let _ = std::fs::remove_file(&target);
+    }
     Ok(size)
 }
 
