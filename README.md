@@ -193,6 +193,37 @@ does not define what the others look like. It reports the columns that are
 missing or extra, the columns whose type changed, and the columns whose bytes
 changed a lot.
 
+### Scripts
+
+Everything the command line can do is in the scripts too, in the same
+vocabulary, and a script can put them together however it likes.
+
+```sh
+pqt script experiment.luau file.parquet
+```
+
+```lua
+local cost = pqt.lookup_cost("file.parquet")
+print("a lookup reads " .. cost.lookup_reads_typical)
+
+local bench = pqt.bench("file.parquet", { compression = "zstd", compression_level = 19 })
+print("zstd:19 rewrites to " .. bench.runs[1].bytes)
+```
+
+The API is `pqt.info` `pqt.schema` `pqt.columns` `pqt.advise` `pqt.compare`
+`pqt.bench` `pqt.lookup_cost` and `pqt.options` (the settings we know).
+The scripts are Luau.
+
+[`examples/`](examples) has three you can run as they are:
+[`compact-vs-scannable.luau`](examples/compact-vs-scannable.luau) (the trade-off
+between a small file and a cheap lookup) ·
+[`where-do-the-bytes-go.luau`](examples/where-do-the-bytes-go.luau) (which column
+costs what) ·
+[`tune-it.luau`](examples/tune-it.luau) (write it another way and see what it weighs).
+
+[`skill/SKILL.md`](skill/SKILL.md) is the skill: it is how an agent is meant to
+drive this.
+
 ### Checking a file
 
 `pqt validate` compares the footer with the file's own bytes: the row

@@ -91,20 +91,19 @@ pub fn baseline(facts: &FileFacts) -> Plan {
 }
 
 /// Write the file again with these settings, and say how big it is.
-pub fn bench(path: &Path, overrides: &[String], sweep: bool, keep: Option<&Path>) -> Result<Bench> {
+///
+/// `wanted` is what the caller asked for; the file's own settings are what it
+/// starts from.
+pub fn bench(path: &Path, wanted: &Plan, sweep: bool, keep: Option<&Path>) -> Result<Bench> {
     let facts = meta::file_facts(path)?;
     let base = baseline(&facts);
 
     let mut plan = base.clone();
-    for option in overrides {
-        for (name, value) in plan::parse_option(option)? {
-            plan.set(&name, &value)?;
-        }
-    }
+    plan.merge(wanted);
 
     let mut runs = Vec::new();
     runs.push(Run {
-        label: if overrides.is_empty() {
+        label: if wanted.entries().next().is_none() {
             "the file's own settings".to_string()
         } else {
             "the settings you asked for".to_string()

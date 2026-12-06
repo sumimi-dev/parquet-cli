@@ -451,9 +451,10 @@ fn the_row_groups_carry_their_own_statistics() {
 fn the_bench_writes_the_file_again_and_says_what_it_cost() {
     let directory = temporary_directory("bench");
     let path = fixture(&directory);
+    let mut plan = plan::Plan::new();
+    plan.set("compression", "zstd").expect("known");
 
-    let result =
-        bench::bench(&path, &["zstd:19".to_string()], false, None).expect("the bench runs");
+    let result = bench::bench(&path, &plan, false, None).expect("the bench runs");
     assert_eq!(result.runs.len(), 1);
     assert!(result.runs[0].bytes > 0, "the rewritten file has bytes");
 
@@ -542,4 +543,59 @@ fn the_dictionary_is_left_out_when_the_values_do_not_repeat() {
     let properties = plan.writer_properties(&columns).expect("the settings");
     let path = ColumnPath::from("id".to_string());
     assert!(!properties.dictionary_enabled(&path));
+}
+
+#[test]
+fn a_script_can_drive_the_tool() {
+    let directory = temporary_directory("script");
+    let path = fixture(&directory);
+    let script = directory.join("demo.luau");
+    std::fs::write(
+        &script,
+        format!(
+            "local facts = pqt.info(\"{}\")\n\
+             print(facts.rows)\n\
+             local cost = pqt.lookup_cost(\"{}\")\n\
+             print(cost.footer_bytes > 0)\n",
+            path.display(),
+            path.display()
+        ),
+    )
+    .expect("write the script");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
+        .args(["script"])
+        .arg(&script)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "the command failed");
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    assert!(text.contains('3'), "the script printed the rows: {text}");
+    assert!(
+        text.contains("true"),
+        "the script printed the footer: {text}"
+    );
+}
+
+#[test]
+fn a_script_gets_the_plan_vocabulary() {
+    let directory = temporary_directory("script-options");
+    let script = directory.join("options.luau");
+    std::fs::write(
+        &script,
+        "local options = pqt.options()\n\
+         for _, option in options do\n\
+         \tif option.name == \"compression\" then print(option.supported) end\n\
+         end\n",
+    )
+    .expect("write the script");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqt"))
+        .args(["script"])
+        .arg(&script)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "the command failed");
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    assert!(text.contains("true"), "the option is listed: {text}");
 }

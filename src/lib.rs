@@ -8,6 +8,7 @@
 pub mod advise;
 pub mod bench;
 pub mod compare;
+pub mod lua;
 pub mod meta;
 pub mod output;
 pub mod plan;

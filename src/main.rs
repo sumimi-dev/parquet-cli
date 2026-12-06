@@ -113,6 +113,19 @@ enum Command {
         keep: Option<PathBuf>,
     },
 
+    /// Run a Luau script, with the tool's API in it.
+    Script {
+        /// The script to run.
+        script: PathBuf,
+        /// Arguments for the script (`arg[1]` and onwards).
+        #[arg(
+            value_name = "ARGS",
+            trailing_var_arg = true,
+            allow_hyphen_values = true
+        )]
+        args: Vec<String>,
+    },
+
     /// Compare several files with each other.
     Compare {
         /// The Parquet files, or the directories holding them.
@@ -236,12 +249,21 @@ fn main() -> Result<()> {
             sweep,
             keep,
         } => {
-            let result = bench::bench(&file, &settings, sweep, keep.as_deref())?;
+            let mut plan = parquet_cli::plan::Plan::new();
+            for option in &settings {
+                for (name, value) in parquet_cli::plan::parse_option(option)? {
+                    plan.set(&name, &value)?;
+                }
+            }
+            let result = bench::bench(&file, &plan, sweep, keep.as_deref())?;
             if cli.json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&result.to_json())?)?;
             } else {
                 print_bench(&mut out, &result)?;
             }
+        }
+        Command::Script { script, args } => {
+            parquet_cli::lua::run_file(&script, &args)?;
         }
         Command::Compare { files } => {
             let comparison = compare::compare(&files)?;

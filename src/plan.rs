@@ -46,6 +46,11 @@ const KNOWN: &[(&str, bool)] = &[
     ("encoding", true),
 ];
 
+/// The options we know, and whether we can do them yet.
+pub fn known_options() -> Vec<(&'static str, bool)> {
+    KNOWN.to_vec()
+}
+
 /// One column, as far as a plan is concerned.
 #[derive(Clone, Debug)]
 pub struct Column {
