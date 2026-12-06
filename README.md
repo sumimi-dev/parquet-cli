@@ -309,14 +309,26 @@ cargo run --release -- test test/
 ```
 
 ```
-6 passed, 0 failed
-OK  写了一份 28557 字节的文件，每列的份额都算得出来
-OK  排过序的文件，谓词 id>40000 只要读 2/10 个行组
-OK  同样的行，排过序的能跳，打乱的跳不掉 —— advise 也看得出来
-OK  CSV → Lua 过滤 → parquet：5000 行里留下 2500
+7 passed, 0 failed
+OK  基线：20000 行 · 57621 字节 · 页脚 6774 · 一次查找读 11858
+OK  剪枝：谓词 id>19000 只读 1/10 个行组
+OK  同样的行：排过序的跳 9 个行组，打乱的跳 0 个
+OK  CSV → Lua 过滤 → parquet：20000 行里留下 2857
 OK  两个片差在哪，compare 说得出来
-OK  一次查找读 23540 字节；zstd:19 比默认小 145516 字节
+OK  基线 57621 字节
+    zstd:19                 58677 字节（+1.8%）
+    snappy                 117291 字节（+103.6%）
+    字典关掉            28742 字节（-50.1%）
+    行组一千            64415 字节（+11.8%）
+    写 bloom filter        79390 字节（+37.8%）
+    统计截断到 16      57141 字节（-0.8%）
 ```
+
+**One set of parameters, one set of rows, one variable per script.** The
+parameters live in `test/params.json` and nowhere else, so the numbers from
+different scripts are the same ruler; and each script changes exactly one
+thing — the order, the schema, the path, or one setting — so the difference is
+that variable's doing.
 
 [`script/`](script) has seven you can run as they are:
 [`sort-and-prune.luau`](script/sort-and-prune.luau) (sorting, and what it does

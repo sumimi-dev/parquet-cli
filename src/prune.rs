@@ -107,10 +107,12 @@ pub fn parse(value: &Value) -> Result<Condition> {
         .as_object()
         .ok_or_else(|| anyhow!("a condition is a table"))?;
 
-    if let Some(conditions) = object.get("and") {
+    // Luau has no `and` as a table key (it is a keyword), so the scripts
+    // write `["and"]`; `all` and `any` are there for the ones that prefer them.
+    if let Some(conditions) = object.get("and").or_else(|| object.get("all")) {
         return Ok(Condition::And(parse_all(conditions)?));
     }
-    if let Some(conditions) = object.get("or") {
+    if let Some(conditions) = object.get("or").or_else(|| object.get("any")) {
         return Ok(Condition::Or(parse_all(conditions)?));
     }
     if let Some(inner) = object.get("not") {

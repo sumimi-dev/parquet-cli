@@ -251,6 +251,11 @@ fn register_os(lua: &Lua) -> mlua::Result<()> {
     let os = lua.globals().get::<Table>("os")?;
 
     os.set(
+        "getenv",
+        lua.create_function(|_, name: String| Ok(std::env::var(&name).ok()))?,
+    )?;
+
+    os.set(
         "listdir",
         lua.create_function(|_, path: String| {
             let mut names: Vec<String> = std::fs::read_dir(&path)

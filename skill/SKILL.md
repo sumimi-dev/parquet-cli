@@ -148,7 +148,15 @@ pqt.write("out.parquet", { { id = 1, country = "US" } }, { compression = "zstd" 
 cargo run --release -- test test/
 ```
 
-写新的实验就照着那个样子写：一个文件、一件事、断言完打印一行 OK。
+**一套参数，一套行，每个脚本只动一个变量** —— 这是这一套测试的纪律：
+
+- `test/params.json` 是**统一参数的唯一出处**（行数 · 行组大小 · 压缩器与级别 · 形状）；
+  `test/fixture.luau` 是共享的那些东西（Luau 没有 `require`，用 `loadstring` 加载）。
+- 每个脚本相对基线**只动一个变量**：顺序 · schema · 路径 · 一个设置。
+  ⇒ **数字之间能比**，差多少就是那个变量的功劳。
+  （这正是 sumimi 那些实验的做法：同一批行，几种摆法摆在一起。）
+
+写新的实验就照着那个样子写：一个文件、一件事、只动一个变量、断言完打印一行 OK。
 CI 也会跑它（`cargo run --release -- test test/`）。
 
 ## 六 · 几条容易搞错的
