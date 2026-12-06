@@ -134,23 +134,57 @@ pqt bench events.parquet --with "write_bloom_filter=on"
 | `statistics_truncate_length` / `column_index_truncate_length` | 统计能有多长（元数据因此变小） |
 | `write_row_group_number_distinct_values` | 每个行组写不同值的个数（剪枝用） |
 | `dictionary` / `dictionary.<列>` | 字典，全局或按列 |
-| `encoding` / `encoding.<列>` | 编码（plain · delta · delta-length-bytes） |
+| `encoding` / `encoding.<列>` | 编码（plain · delta · delta-length-bytes · delta-bytes · byte-stream-split） |
 | `data_page_row_count_limit` | 一个数据页多少行 |
 | `created_by` | 谁写的 |
 
 其中两个是我们自己的。`dictionary=off` 把字典关掉（也可以只对某一列：`dictionary.id=off`）。
-而 **`dictionary_compression_ratio_threshold`** 说：一列的不同值最多能占行数的多少比例，
-超过它字典就不划算（值不重复 ⇒ 字典白占地方还多一次索引），就不给它上字典。
+而 **`dictionary_compression_ratio_threshold`** 说：这一列自己的字节里，字典最多能占多少比例，
+超过它字典就不划算，就不给它上字典。
 DuckDB 现在自己判断这件事（而且把原来那个选项弃用了），这里可以由你说，
 **而且它默认开着**（0.5）—— 一个不管三七二十一都上字典的 writer，只会让「值各不相同」的那一列**更大**。
 
-这一个选项很值钱。同一个 10 万行 · 4 列、DuckDB 用 Snappy 写的文件：
+它是**按字节**称的，不是按行数 —— 决定这件事的是字节：一列 16 字节的 id，
+即使不到一半的行各不相同，字典也可能比它替掉的数据还贵。
+真数据（290 万行 · 30 列）里有一列 16 字节的 id，47% 各不相同：
+上字典时是 4,625,464 字节，**按 plain 写是 2,299,646**。
 
-| | 字节 |
-|---|---:|
-| DuckDB 写的 | 1,021,553 |
-| 我们，按文件自己的设置 | 1,322,595（+29.5%） |
-| **我们，`dictionary_compression_ratio_threshold=0.5`** | **972,577（−4.8%）** |
+**delta 与 byte-stream-split 这两种编码只允许在 2.0 版的文件里**，
+所以不写 `parquet_version=v2` 就点名它们，会把话说清楚，而不是写出一个别的读者会拒的文件。
+
+### 能不能写得比 DuckDB 小
+
+能 —— 差多少要看旋钮。真数据（2,892,125 行 · 30 列 · 行组 120,505 行）上：
+
+| | 字节 | 对 DuckDB v1 级别 3 |
+|---|---:|---:|
+| DuckDB，v1，级别 3 | 64,724,232 | — |
+| **我们，v1，级别 3** | **61,994,696** | **−4.2%** |
+| 我们，v2，级别 3 | 62,651,931 | −3.2% |
+| 我们，v2，级别 3，一个行组一页 | 60,662,633 | −6.3% |
+| DuckDB，v2，级别 19 | 57,062,116 | −11.8% |
+| 我们，v2，级别 19 | 58,015,865 | −10.4% |
+| **我们，v2，级别 19，一个行组一页** | **55,679,782** | **−14.0%** |
+
+最后一行比 DuckDB 自己最好的那份（v2 级别 19）还小 **2.4%**。
+值是一样的：行数、每一列的和与散列，都对得上。
+
+做这件事的是三个旋钮，每一个都是一笔交换：
+
+1. **编码**（`parquet_version=v2` + `encoding.<列>=delta`）：值有局部性的时候（排过序的 id、
+   单调的时间戳），这不是几个百分点，是一个数量级 —— 20 万行排过序的 id：DuckDB 的 v1 writer
+   给 502,675 字节，我们用 v2 加 delta 给 2,824（一个行组一页是 1,243）。
+   DuckDB 自己的 v2 文件在那里只有 718 字节 —— **文件小到那个份上，元数据就是全部**，
+   而我们的元数据更胖（页脚 784 对 468，页索引 196 对没有）。
+2. **数据页多大**（`data_page_row_count_limit`）：Arrow 的默认是一个页放 20,000 行，
+   而每一页都自带页头、自带压缩窗口。一个行组一页要小 1–6%。
+3. **页索引**（`write_page_index=off`）：索引是每个读者先付的固定成本。
+   关掉它文件更小，代价是页一级的剪枝没了（行组一级的统计还在）。
+
+顺带量到两件事：**byte-stream-split 在 zstd 底下是亏的**（它把浮点的字节拆成流，
+而那正是 zstd 喜欢跨着值做的事）—— DuckDB 在 v2 里默认用它，它那份 v2 文件因此比自己的 v1 还大。
+还有：**两个 writer 在同一个级别上压得并不一样** —— 级别 1 时我们压得更狠，级别 19 时两边才拉平
+⇒ **要按你真正用的级别比，不是按级别这个名字比**。
 
 **名字写错会报错**（`unknown option: compresion`），**还没做的选项会明说**
 （`field_ids is a DuckDB option we do not do yet`）—— 不会有哪个设置被静默忽略。

@@ -231,6 +231,37 @@ fn hex(bytes: &[u8]) -> Value {
     Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// How many bytes a value takes in the file, before it is encoded.
+///
+/// This is what the dictionary is weighed against: a dictionary has to hold
+/// every different value, so what matters is not how many different values
+/// there are but how big they are.
+pub fn size_of(array: &ArrayRef, index: usize) -> usize {
+    if array.is_null(index) {
+        return 0;
+    }
+    match array.data_type() {
+        DataType::Boolean => 1,
+        DataType::Int8 | DataType::UInt8 => 1,
+        DataType::Int16 | DataType::UInt16 | DataType::Float16 => 2,
+        DataType::Int32 | DataType::UInt32 | DataType::Float32 => 4,
+        DataType::Date32 | DataType::Time32(_) => 4,
+        DataType::Int64 | DataType::UInt64 | DataType::Float64 => 8,
+        DataType::Date64 | DataType::Time64(_) | DataType::Timestamp(_, _) => 8,
+        DataType::Duration(_) => 8,
+        DataType::Decimal128(_, _) => 16,
+        DataType::Decimal256(_, _) => 32,
+        DataType::Utf8 => array.as_string::<i32>().value(index).len(),
+        DataType::LargeUtf8 => array.as_string::<i64>().value(index).len(),
+        DataType::Utf8View => array.as_string_view().value(index).len(),
+        DataType::Binary => array.as_binary::<i32>().value(index).len(),
+        DataType::LargeBinary => array.as_binary::<i64>().value(index).len(),
+        DataType::BinaryView => array.as_binary_view().value(index).len(),
+        DataType::FixedSizeBinary(length) => *length as usize,
+        _ => 8,
+    }
+}
+
 /// Days since the epoch as `YYYY-MM-DD`.
 fn civil_date(days: i64) -> String {
     let (year, month, day) = civil_from_days(days);

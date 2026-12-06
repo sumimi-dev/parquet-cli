@@ -68,21 +68,23 @@ pub fn columns_of(path: &std::path::Path, plan: &Plan, rows: i64) -> Result<Vec<
         .map(|column| Column {
             name: column.name.clone(),
             distinct: None,
+            bytes: None,
             rows,
         })
         .collect();
 
     if plan.needs_distinct() {
-        let distinct = crate::meta::scan_distinct(path)?;
+        let scan = crate::meta::scan_distinct(path)?;
         for (index, column) in columns.iter_mut().enumerate() {
-            column.distinct = distinct.get(index).map(|values| values.len() as u64);
+            column.distinct = scan.get(index).map(|(values, _)| values.len() as u64);
+            column.bytes = scan.get(index).map(|(_, bytes)| *bytes);
         }
     }
     Ok(columns)
 }
 
-/// The share of rows that may have a different value before a column's
-/// dictionary stops paying for itself.
+/// The share of a column's plain bytes that a dictionary may cost before it
+/// stops paying for itself.
 ///
 /// This is our approximation of what DuckDB's writer decides on its own (it
 /// keeps a dictionary per page and falls back to plain when the dictionary
@@ -103,6 +105,8 @@ pub struct Column {
     pub name: String,
     /// How many different values it has, when we know.
     pub distinct: Option<u64>,
+    /// How many bytes the values take, uncompressed, when we know.
+    pub bytes: Option<u64>,
     /// How many rows the file has.
     pub rows: i64,
 }
@@ -188,6 +192,8 @@ impl Plan {
     /// and, where we counted them, how many different values they have.
     pub fn writer_properties(&self, columns: &[Column]) -> Result<WriterProperties> {
         let mut properties = WriterProperties::builder();
+        let mut writer_version = WriterVersion::PARQUET_1_0;
+        let mut encodings: Vec<Encoding> = Vec::new();
 
         if let Some(codec) = self.get("compression").or_else(|| self.get("codec")) {
             properties = properties.set_compression(compression_of(codec, self.level())?);
@@ -225,11 +231,12 @@ impl Plan {
             });
         }
         if let Some(version) = self.get("parquet_version") {
-            properties = properties.set_writer_version(match version.to_lowercase().as_str() {
+            writer_version = match version.to_lowercase().as_str() {
                 "v1" | "1" | "1.0" => WriterVersion::PARQUET_1_0,
                 "v2" | "2" | "2.0" => WriterVersion::PARQUET_2_0,
                 other => return Err(anyhow!("parquet_version takes v1 or v2, not {other}")),
-            });
+            };
+            properties = properties.set_writer_version(writer_version);
         }
         if let Some(metadata) = self.get("kv_metadata") {
             let entries: Vec<KeyValue> = metadata
@@ -245,7 +252,9 @@ impl Plan {
             properties = properties.set_key_value_metadata(Some(entries));
         }
         if let Some(encoding) = self.get("encoding") {
-            properties = properties.set_encoding(encoding_of(encoding)?);
+            let encoding = encoding_of(encoding)?;
+            encodings.push(encoding);
+            properties = properties.set_encoding(encoding);
         }
         if let Some(length) = self.get("statistics_truncate_length") {
             properties = properties.set_statistics_truncate_length(Some(number(
@@ -310,7 +319,9 @@ impl Plan {
                     .set_column_compression(path.clone(), compression_of(codec, self.level())?);
             }
             if let Some(encoding) = self.get_for("encoding", &column.name) {
-                properties = properties.set_column_encoding(path.clone(), encoding_of(encoding)?);
+                let encoding = encoding_of(encoding)?;
+                encodings.push(encoding);
+                properties = properties.set_column_encoding(path.clone(), encoding);
             }
             if let Some(on) = self.get_for("dictionary", &column.name) {
                 properties = properties
@@ -318,26 +329,51 @@ impl Plan {
             }
         }
 
-        // Our own: the dictionary only pays when the values repeat. The
-        // threshold is the share of rows that may have a different value; a
-        // column above it is written without a dictionary.
+        // Our own: the dictionary only pays when it is worth its bytes. The
+        // threshold is the share of the plain bytes the dictionary may cost;
+        // a column above it is written without a dictionary.
         //
         // This is on by default: a writer that always uses a dictionary makes
         // a column of distinct values bigger, not smaller.
+        //
+        // What the user said wins over our judgement: `dictionary=on` keeps it
+        // on everywhere, and `dictionary.<column>` keeps that column as it was
+        // asked for.
         let threshold = match self.get("dictionary_compression_ratio_threshold") {
             Some(value) => decimal(value, "dictionary_compression_ratio_threshold")?,
             None => DEFAULT_DICTIONARY_THRESHOLD,
         };
-        for column in columns {
-            if column.distinct.is_none() {
-                // We do not know how many different values it has, so we do
-                // not touch it.
-                continue;
+        let asked_for = self
+            .get("dictionary")
+            .map(|value| matches!(value.to_lowercase().as_str(), "on" | "true" | "yes" | "1"));
+        if asked_for != Some(true) {
+            for column in columns {
+                if column.distinct.is_none() {
+                    // We do not know how many different values it has, so we
+                    // do not touch it.
+                    continue;
+                }
+                if self.get_for("dictionary", &column.name).is_some() {
+                    // The user said what they wanted for this column.
+                    continue;
+                }
+                properties = properties.set_column_dictionary_enabled(
+                    ColumnPath::from(column.name.clone()),
+                    dictionary_pays(column, threshold),
+                );
             }
-            properties = properties.set_column_dictionary_enabled(
-                ColumnPath::from(column.name.clone()),
-                dictionary_pays(column, threshold),
-            );
+        }
+
+        // The specification keeps the delta and byte-stream-split encodings
+        // for version 2.0 files. A version 1.0 file that carries one is
+        // invalid, so say which knob is missing instead of writing a file
+        // other readers will reject.
+        for encoding in &encodings {
+            if needs_version_2(encoding) && writer_version != WriterVersion::PARQUET_2_0 {
+                return Err(anyhow!(
+                    "encoding {encoding:?} is only allowed in a version 2.0 file — add parquet_version=v2"
+                ));
+            }
         }
 
         Ok(properties.build())
@@ -350,34 +386,73 @@ impl Plan {
     }
 }
 
-/// How many different values each column of a batch has.
-pub fn distinct_of_batch(batch: &arrow_array::RecordBatch) -> Vec<usize> {
-    let mut sets: Vec<std::collections::HashSet<String>> = Vec::new();
+/// What we know about the values of a column: how many different ones there
+/// are, and how many bytes they take.
+#[derive(Clone, Copy, Debug)]
+pub struct Values {
+    /// How many different values there are.
+    pub distinct: usize,
+    /// How many bytes the values take, uncompressed.
+    pub bytes: u64,
+}
+
+/// What we know about the values of each column of a batch.
+pub fn values_of_batch(batch: &arrow_array::RecordBatch) -> Vec<Values> {
+    let mut out: Vec<Values> = Vec::new();
     for column in batch.columns() {
         let mut set = std::collections::HashSet::new();
+        let mut bytes = 0u64;
         for row in 0..batch.num_rows() {
             set.insert(crate::value::cell(column, row).to_string());
+            bytes += crate::value::size_of(column, row) as u64;
         }
-        sets.push(set);
+        out.push(Values {
+            distinct: set.len(),
+            bytes,
+        });
     }
-    sets.iter().map(|set| set.len()).collect()
+    out
 }
 
 /// Whether a column's dictionary pays for itself.
 ///
-/// The dictionary has to hold every different value, and every row still needs
-/// an index into it. So the dictionary pays when the values repeat: the
-/// threshold is the share of rows that may have a different value.
+/// Two things have to hold:
+///
+/// · **There is enough repetition.** Every row needs an index into the
+///   dictionary, so a column whose values barely repeat gains nothing.
+/// · **The dictionary is cheaper than the values themselves.** It has to hold
+///   every different value, so wide values (a UUID, say) can cost more than
+///   the data they replace, even when fewer than half the rows differ.
+///
+/// The threshold is the share both are measured against.
 fn dictionary_pays(column: &Column, threshold: f64) -> bool {
-    match column.distinct {
-        Some(distinct) => {
-            if column.rows <= 0 {
-                return true;
-            }
-            (distinct as f64) / (column.rows as f64) <= threshold
-        }
-        None => true,
+    let (distinct, bytes) = match (column.distinct, column.bytes) {
+        (Some(distinct), Some(bytes)) => (distinct, bytes),
+        // We do not know enough to decide, so we do not touch it.
+        _ => return true,
+    };
+    let rows = column.rows.max(0) as f64;
+    if rows == 0.0 || bytes == 0 {
+        return true;
     }
+    // Is there enough repetition for the index to be worth it?
+    if (distinct as f64) / rows > threshold {
+        return false;
+    }
+    // What PLAIN would take: the values themselves.
+    let plain = bytes as f64;
+    let average = plain / rows;
+    // An index into the dictionary: it takes as many bits as it takes to
+    // name a value, and the repeats are cheap (they run). So the index costs
+    // about that many bits per row — and nothing at all for a column that
+    // never changes.
+    let index = if distinct <= 1 {
+        0.0
+    } else {
+        rows * (distinct as f64).log2() / 8.0
+    };
+    let dictionary = distinct as f64 * average + index;
+    dictionary <= threshold * plain
 }
 
 /// Read a number.
@@ -429,8 +504,24 @@ fn encoding_of(name: &str) -> Result<Encoding> {
         "plain" => Ok(Encoding::PLAIN),
         "delta" | "delta_binary_packed" => Ok(Encoding::DELTA_BINARY_PACKED),
         "delta-length-bytes" => Ok(Encoding::DELTA_LENGTH_BYTE_ARRAY),
+        "delta-bytes" | "delta_byte_array" => Ok(Encoding::DELTA_BYTE_ARRAY),
+        "byte-stream-split" | "byte_stream_split" => Ok(Encoding::BYTE_STREAM_SPLIT),
         other => Err(anyhow!("unknown encoding: {other}")),
     }
+}
+
+/// Whether an encoding is only allowed in a version 2.0 file.
+///
+/// The Parquet specification keeps these four out of version 1.0: they were
+/// introduced with version 2.0, so a v1 file that carries them is invalid.
+fn needs_version_2(encoding: &Encoding) -> bool {
+    matches!(
+        encoding,
+        Encoding::DELTA_BINARY_PACKED
+            | Encoding::DELTA_LENGTH_BYTE_ARRAY
+            | Encoding::DELTA_BYTE_ARRAY
+            | Encoding::BYTE_STREAM_SPLIT
+    )
 }
 
 /// Read one option the user gave, in either DuckDB's spelling or the short

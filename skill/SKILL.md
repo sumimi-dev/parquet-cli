@@ -46,13 +46,31 @@ pqt compare shards/                  # 几个文件之间哪里不一致
 | `statistics_truncate_length` / `column_index_truncate_length` | 统计截断（元数据因此变小） |
 | `write_row_group_number_distinct_values` | 每个行组写不同值的个数（剪枝用） |
 | `dictionary` / `dictionary.<列>` | 字典开或关 |
-| `encoding` / `encoding.<列>` | 编码（plain · delta · delta-length-bytes） |
+| `encoding` / `encoding.<列>` | 编码（plain · delta · delta-length-bytes · delta-bytes · byte-stream-split） |
 
-**我们自己的一个**：`dictionary_compression_ratio_threshold` —— 一列的不同值超过行数的这个比例，
-字典就不划算（值不重复 ⇒ 字典白占地方还多一次索引），就不给它上字典。
-**这一条常常就是「我们写的比 DuckDB 大的」的全部原因**：同一个 10 万行的文件，
-DuckDB 写的 1,021,553 字节，我们按文件自己的设置写是 1,322,595（+29.5%），
-加上这个阈值是 972,577（−4.8%）。
+**我们自己的一个**：`dictionary_compression_ratio_threshold` —— 两条判据，都要过：
+**重复够不够**（不同的值占行数的比例）与**字节值不值**（字典要占的字节不超过这一列自己的这个比例，
+默认 0.5）。**是按字节称的，不是按行数**：决定这件事的是字节（一列 16 字节的 id，
+即使不到一半的行各不相同，字典也可能比它替掉的数据还贵）。
+真数据里有一列这样的 id：上字典 4,625,464 字节，按 plain 写 2,299,646 字节。
+
+**delta 与 byte-stream-split 只允许在 2.0 版的文件里** ⇒ 不写 `parquet_version=v2` 就点名它们，
+会明说（`encoding DELTA_BINARY_PACKED is only allowed in a version 2.0 file`），
+而不是写出一个别的读者会拒的文件。
+
+### 想写得更小：三个旋钮，每一个都是交换
+
+| 旋钮 | 值多少 | 代价 |
+|---|---|---|
+| `parquet_version=v2` + `encoding.<列>=delta` | 值有局部性时不是一个数量级就是几个百分点（20 万行排过序的 id：502,675 → 2,824 字节） | 文件是 2.0 版的 |
+| `data_page_row_count_limit`（Arrow 默认一个页 20,000 行） | 一个行组一页要小 1–6% | 页一级的剪枝变粗 |
+| `write_page_index=off` | 索引是每个读者先付的固定成本 | 页一级的剪枝没了（行组一级的还在） |
+
+**byte-stream-split 在 zstd 底下是亏的**（它把浮点的字节拆成流，而那正是 zstd 喜欢跨着值做的事）
+⇒ 别顺手打开它（DuckDB 在 v2 里默认打开，它那份 v2 文件因此比自己的 v1 还大）。
+
+**文件小到几 KB 时，元数据就是全部**：那时候页脚与页索引的差别比数据的差别更显眼
+（20 万行两个整数列：我们 2,824 字节对 DuckDB 的 718 —— 差的 2,100 字节全在元数据上）。
 
 **名字写错会报错**（`unknown option: compresion`），**还没做的选项会明说**
 （`field_ids is a DuckDB option we do not do yet`）—— 不会静默无效。
@@ -168,6 +186,12 @@ CI 也会跑它（`cargo run --release -- test test/`）。
 - **`pqt bench` 报的是「用我们的 writer 写会多重」**，不是「DuckDB 的 writer 写会多重」——
   设置之间可比，跟别的 writer 不可比。
 - **`pqt sort` 在内存里排** ⇒ 大文件要小心。
+- **比 writer 必须对齐行组大小**（不对齐 ⇒ 字典页重复的次数不同 ⇒ 出现假的「差 35%」）。
+  DuckDB 的 `COPY ... TO` 有 `ROW_GROUP_SIZE`，给它同一个数。
+- **两个 writer 在同一个压缩级别上压得不一样**：级别 1 时我们压得更狠，级别 19 时才拉平
+  ⇒ **按你真正用的级别比，不是按级别这个名字比**。
+- **Arrow 的扩展类型（`arrow.uuid`）会丢**：arrow-rs 60 不认识它，读进来是 `fixed_size_binary[16]`
+  ⇒ 值一样（字节一样），**类型标注没了**。要保类型得升 arrow-rs。
 
 ## 七 · 相关
 

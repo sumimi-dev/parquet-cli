@@ -63,7 +63,7 @@ pub fn sort_file(path: &Path, keys: &[(String, bool)], out: &Path, wanted: &Plan
     let sorted = take_record_batch(&batch, &indices).map_err(|error| anyhow::anyhow!("{error}"))?;
 
     // The plan may want to know how many different values each column has.
-    let distinct = crate::plan::distinct_of_batch(&sorted);
+    let values = crate::plan::values_of_batch(&sorted);
     let columns: Vec<crate::plan::Column> = sorted
         .schema()
         .fields()
@@ -71,7 +71,8 @@ pub fn sort_file(path: &Path, keys: &[(String, bool)], out: &Path, wanted: &Plan
         .enumerate()
         .map(|(index, field)| crate::plan::Column {
             name: field.name().clone(),
-            distinct: distinct.get(index).map(|count| *count as u64),
+            distinct: values.get(index).map(|value| value.distinct as u64),
+            bytes: values.get(index).map(|value| value.bytes),
             rows: sorted.num_rows() as i64,
         })
         .collect();

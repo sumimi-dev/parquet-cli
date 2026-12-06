@@ -144,32 +144,71 @@ The options it knows:
 | `statistics_truncate_length` / `column_index_truncate_length` | how long the statistics may get (the metadata gets smaller) |
 | `write_row_group_number_distinct_values` | the distinct count per row group (pruning uses it) |
 | `dictionary` / `dictionary.<column>` | the dictionary, for every column or for one |
-| `encoding` / `encoding.<column>` | the encoding (plain · delta · delta-length-bytes) |
+| `encoding` / `encoding.<column>` | the encoding (plain · delta · delta-length-bytes · delta-bytes · byte-stream-split) |
 | `data_page_row_count_limit` | rows per data page |
 | `created_by` | who wrote it |
 
 Two of them are ours. `dictionary=off` turns the dictionary off (or on for one
 column: `dictionary.id=off`). And
-**`dictionary_compression_ratio_threshold`** says how much of a column's rows
-may have a different value before the dictionary stops paying for itself — a
-column above it is written without one. DuckDB decides this on its own (and
+**`dictionary_compression_ratio_threshold`** says how much of a column's own
+bytes the dictionary may cost before it stops paying for itself — a column
+above it is written without one. DuckDB decides this on its own (and
 deprecated the option that used to say so); here you can say it, and **it is on by
 default** (0.5) — a writer that always uses a dictionary makes a column of
 distinct values *bigger*, not smaller.
 
-That one setting is worth a lot. On a file of 100,000 rows with four columns,
-written by DuckDB with Snappy:
+It is weighed in **bytes**, not in rows, because that is what decides it: a
+dictionary of wide values (a UUID, say) can cost more than the data it
+replaces even when fewer than half the rows are different. On a real file
+(2.9 million rows, 30 columns) one column of 16-byte ids, 47% of them
+different, was written with a dictionary and came to 4,625,464 bytes; written
+plain it is 2,299,646.
 
-| | bytes |
-|---|---:|
-| DuckDB's file | 1,021,553 |
-| ours, with the file's own settings | 1,322,595 (+29.5%) |
-| **ours, with the per-column decision** | **972,577 (−4.8%)** |
+The **delta and byte-stream-split encodings are only allowed in a version 2.0
+file**, so asking for them without `parquet_version=v2` says so instead of
+writing a file other readers reject.
 
-And the two ways to write a file *smaller than DuckDB would*: **sort it** (its
-writer writes in insertion order and does not sort), and **turn the dictionary
-off for the columns whose values do not repeat** — the writer here does that on
-its own now.
+### Can it write a smaller file than DuckDB?
+
+Yes — and by how much depends on the knobs. On that same real file (2,892,125
+rows · 30 columns · row groups of 120,505 rows):
+
+| | bytes | against DuckDB v1 level 3 |
+|---|---:|---:|
+| DuckDB, v1, level 3 | 64,724,232 | — |
+| **ours, v1, level 3** | **61,994,696** | **−4.2%** |
+| ours, v2, level 3 | 62,651,931 | −3.2% |
+| ours, v2, level 3, one page per row group | 60,662,633 | −6.3% |
+| DuckDB, v2, level 19 | 57,062,116 | −11.8% |
+| ours, v2, level 19 | 58,015,865 | −10.4% |
+| **ours, v2, level 19, one page per row group** | **55,679,782** | **−14.0%** |
+
+The last row is 2.4% smaller than DuckDB's own best (its v2 at level 19).
+The values are the same: the rows, the sums, the hashes of every column.
+
+Three knobs do the work, and each one is a trade:
+
+1. **The encoding** (`parquet_version=v2` + `encoding.<column>=delta`): on
+   values with locality — a sorted id, a monotonic timestamp — this is not a
+   few percent, it is an order of magnitude. 200,000 sorted ids: DuckDB's v1
+   writer gives 502,675 bytes, ours with v2 and delta gives 2,824 (1,243 with
+   one page per row group). DuckDB's *own* v2 file is 718 bytes there — on a
+   file that small the metadata is everything, and ours is fatter (the footer
+   784 bytes against 468, the page index 196 against none).
+2. **The size of the data pages** (`data_page_row_count_limit`): Arrow's
+   default puts 20,000 rows in a page, and every page carries its own header
+   and its own compressor window. One page per row group is smaller by 1–6%.
+3. **The page index** (`write_page_index=off`): the index is a fixed cost
+   every reader pays. Turning it off is smaller, and it costs the page-level
+   pruning (the row-group statistics stay).
+
+Two things measured along the way: **byte-stream-split is a loss under zstd**
+(it splits the bytes of a float into streams, which is exactly what zstd
+likes to do across values) — DuckDB applies it by default in v2, and its v2
+file is *bigger* than its v1 file for that reason. And **the two writers do not
+compress alike at the same level**: at level 1 ours compresses harder than
+DuckDB's, and at level 19 they meet — so compare at the level you mean, not at
+the name of it.
 
 A misspelled option is an error (`unknown option: compresion`), and an option
 we do not do yet says so (`field_ids is a DuckDB option we do not do yet`) —

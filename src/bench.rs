@@ -74,11 +74,9 @@ pub fn baseline(facts: &FileFacts) -> Plan {
         let rows = (facts.rows / facts.row_groups as i64).max(1);
         let _ = plan.set("row_group_size", &rows.to_string());
     }
-    let dictionary = facts
-        .encodings
-        .iter()
-        .any(|encoding| encoding.contains("DICTIONARY"));
-    let _ = plan.set("dictionary", if dictionary { "on" } else { "off" });
+    // The dictionary is not the file's business: whether a column pays for
+    // one is decided per column, by our own rule. Only an explicit setting
+    // (from the caller) says otherwise.
     let _ = plan.set(
         "parquet_version",
         if facts.format_version >= 2 {
@@ -163,6 +161,7 @@ fn sweep_options() -> Result<Vec<Variation>> {
         ("write_bloom_filter=on", "write_bloom_filter", "on"),
         ("write_page_index=off", "write_page_index", "off"),
         ("parquet_version=v2", "parquet_version", "v2"),
+        ("data_page_row_count_limit=100000", "data_page_row_count_limit", "100000"),
     ] {
         sweep.push((
             label.to_string(),

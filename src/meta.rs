@@ -285,7 +285,7 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
     let metadata = open(path)?;
     let arrow_types = arrow_leaf_types(path)?;
 
-    let distinct_counts: Option<Vec<HashSet<String>>> = if scan {
+    let distinct_counts: Option<Vec<(HashSet<String>, u64)>> = if scan {
         Some(scan_distinct(path)?)
     } else {
         None
@@ -391,7 +391,7 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
             distinct_count: distinct_counts
                 .as_ref()
                 .and_then(|sets| sets.get(*position))
-                .map(|set| set.len() as u64),
+                .map(|(set, _)| set.len() as u64),
             row_groups: stats.row_groups.clone(),
         });
     }
@@ -563,23 +563,27 @@ struct ColumnStats {
     row_groups: Vec<GroupStat>,
 }
 
-/// Read the file and count the distinct values of every column.
-pub fn scan_distinct(path: &Path) -> Result<Vec<HashSet<String>>> {
+/// Read the file and count the distinct values of every column, and how many
+/// bytes the values take.
+pub fn scan_distinct(path: &Path) -> Result<Vec<(HashSet<String>, u64)>> {
     let file = File::open(path)?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)?
         .with_batch_size(8192)
         .build()?;
-    let mut sets: Vec<HashSet<String>> = Vec::new();
+    let mut sets: Vec<(HashSet<String>, u64)> = Vec::new();
     for batch in reader {
         let batch = batch?;
         if sets.is_empty() {
-            sets = (0..batch.num_columns()).map(|_| HashSet::new()).collect();
+            sets = (0..batch.num_columns())
+                .map(|_| (HashSet::new(), 0u64))
+                .collect();
         }
         for (index, column) in batch.columns().iter().enumerate() {
-            let set = &mut sets[index];
+            let (set, bytes) = &mut sets[index];
             for row in 0..batch.num_rows() {
                 let value = crate::value::cell(column, row);
                 set.insert(value.to_string());
+                *bytes += crate::value::size_of(column, row) as u64;
             }
         }
     }

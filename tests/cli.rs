@@ -535,6 +535,7 @@ fn the_dictionary_is_left_out_when_the_values_do_not_repeat() {
     let columns = vec![plan::Column {
         name: "id".to_string(),
         distinct: Some(1000),
+        bytes: Some(8_000),
         rows: 1000,
     }];
     let mut plan = plan::Plan::new();
@@ -775,11 +776,13 @@ fn a_dictionary_is_left_out_when_the_values_do_not_repeat() {
         plan::Column {
             name: "id".to_string(),
             distinct: Some(3),
+            bytes: Some(24),
             rows: 3,
         },
         plan::Column {
             name: "path".to_string(),
             distinct: Some(1),
+            bytes: Some(12),
             rows: 3,
         },
     ];

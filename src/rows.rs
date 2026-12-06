@@ -338,7 +338,7 @@ pub fn write_batch(
 ) -> Result<u64> {
     // The plan may want to know how many different values each column has
     // (that is how it decides whether a dictionary pays).
-    let distinct = crate::plan::distinct_of_batch(&batch);
+    let values = crate::plan::values_of_batch(&batch);
     let columns: Vec<crate::plan::Column> = batch
         .schema()
         .fields()
@@ -346,7 +346,8 @@ pub fn write_batch(
         .enumerate()
         .map(|(index, field)| crate::plan::Column {
             name: field.name().clone(),
-            distinct: distinct.get(index).map(|count| *count as u64),
+            distinct: values.get(index).map(|value| value.distinct as u64),
+            bytes: values.get(index).map(|value| value.bytes),
             rows: batch.num_rows() as i64,
         })
         .collect();
