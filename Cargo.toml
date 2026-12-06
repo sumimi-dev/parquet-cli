@@ -1,6 +1,6 @@
 [package]
 name = "parquet-cli"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -37,6 +37,9 @@ arrow-schema = "60"
 # `take` with an index of zeros turns a column into a constant one, which is
 # how the contrast measures what a column's values cost.
 arrow-select = "60"
+# FSST: the string compression that is not part of Parquet (DuckDB uses it in
+# its own storage, not in its Parquet writer). It is here to be measured.
+fsst-rs = "0.7"
 # The sort: writing a file in key order is what makes the row groups' min and
 # max worth something.
 arrow-ord = "60"

@@ -261,6 +261,30 @@ fn register(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
+    // How many bytes FSST would take for these values.
+    //
+    // FSST is not one of Parquet's encodings, so this is not something a
+    // Parquet file can hold: it is the number for "what if we wrote our own
+    // writer and stored the strings this way".
+    api.set(
+        "fsst",
+        lua.create_function(|lua, values: Vec<String>| {
+            let compressor = crate::fsst::train(&values);
+            let mut compressed_bytes = 0;
+            let mut raw_bytes = 0;
+            for value in &values {
+                compressed_bytes += compressor.compress(value.as_bytes()).len();
+                raw_bytes += value.len();
+            }
+            lua.to_value(&serde_json::json!({
+                "values": values.len(),
+                "raw_bytes": raw_bytes,
+                "fsst_bytes": compressed_bytes,
+                "symbol_table_bytes": crate::fsst::SYMBOL_TABLE_BYTES,
+            }))
+        })?,
+    )?;
+
     api.set(
         "list",
         lua.create_function(|lua, (directory,): (String,)| {
