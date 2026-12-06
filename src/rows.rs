@@ -214,3 +214,134 @@ fn keep_columns(table: &Table, names: &[String]) -> Table {
     }
     kept
 }
+
+/// A reader that hands out batches of rows.
+pub struct BatchReader {
+    reader: parquet::arrow::arrow_reader::ParquetRecordBatchReader,
+}
+
+impl BatchReader {
+    /// The next batch of rows, or none when the file ends.
+    pub fn next_batch(&mut self) -> Option<arrow_array::RecordBatch> {
+        self.reader.next().and_then(|batch| batch.ok())
+    }
+}
+
+/// Open a file to read batches of rows from.
+pub fn reader(path: &Path, batch_size: usize) -> Result<BatchReader> {
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+        .with_context(|| format!("read the footer of {}", path.display()))?;
+    let reader = builder
+        .with_batch_size(batch_size.max(1))
+        .build()
+        .context("open the reader")?;
+    Ok(BatchReader { reader })
+}
+
+/// Build a batch of rows out of records (a list of objects).
+pub fn batch_from_json(records: &serde_json::Value) -> Result<arrow_array::RecordBatch> {
+    let list = records
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("the rows are a list of records"))?;
+
+    // The columns, in the order they first show up.
+    let mut names: Vec<String> = Vec::new();
+    for record in list {
+        if let Some(object) = record.as_object() {
+            for name in object.keys() {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+    }
+    if names.is_empty() {
+        return Err(anyhow::anyhow!("there are no rows to write"));
+    }
+
+    let mut fields: Vec<arrow_schema::FieldRef> = Vec::new();
+    let mut arrays: Vec<ArrayRef> = Vec::new();
+    for name in &names {
+        let values: Vec<serde_json::Value> = list
+            .iter()
+            .map(|record| record.get(name).cloned().unwrap_or(serde_json::Value::Null))
+            .collect();
+        let (data_type, array) = array_of(&values, name)?;
+        fields.push(Arc::new(arrow_schema::Field::new(name, data_type, true)));
+        arrays.push(array);
+    }
+
+    let schema = Arc::new(arrow_schema::Schema::new(fields));
+    arrow_array::RecordBatch::try_new(schema, arrays).context("build the batch")
+}
+
+/// The values of one column, as an Arrow array.
+fn array_of(
+    values: &[serde_json::Value],
+    name: &str,
+) -> Result<(arrow_schema::DataType, ArrayRef)> {
+    use arrow_array::{BooleanArray, Float64Array, Int64Array};
+
+    let all_null = values.iter().all(|value| value.is_null());
+    let all_bool = values
+        .iter()
+        .all(|value| value.is_boolean() || value.is_null());
+    let all_int = values
+        .iter()
+        .all(|value| value.is_i64() || value.is_u64() || value.is_null());
+    let all_number = values
+        .iter()
+        .all(|value| value.is_number() || value.is_null());
+    let all_string = values
+        .iter()
+        .all(|value| value.is_string() || value.is_null());
+
+    if all_null {
+        return Ok((
+            arrow_schema::DataType::Null,
+            Arc::new(arrow_array::NullArray::new(values.len())),
+        ));
+    }
+    if all_bool {
+        let array: BooleanArray = values.iter().map(|value| value.as_bool()).collect();
+        return Ok((arrow_schema::DataType::Boolean, Arc::new(array)));
+    }
+    if all_int {
+        let array: Int64Array = values
+            .iter()
+            .map(|value| value.as_i64().or_else(|| value.as_u64().map(|v| v as i64)))
+            .collect();
+        return Ok((arrow_schema::DataType::Int64, Arc::new(array)));
+    }
+    if all_number {
+        let array: Float64Array = values.iter().map(|value| value.as_f64()).collect();
+        return Ok((arrow_schema::DataType::Float64, Arc::new(array)));
+    }
+    if all_string {
+        let array: arrow_array::StringArray = values
+            .iter()
+            .map(|value| value.as_str().map(|text| text.to_string()))
+            .collect();
+        return Ok((arrow_schema::DataType::Utf8, Arc::new(array)));
+    }
+    Err(anyhow::anyhow!(
+        "the column {name} has values of more than one kind"
+    ))
+}
+
+/// Write a batch of rows out as a Parquet file.
+pub fn write_batch(
+    path: &Path,
+    batch: arrow_array::RecordBatch,
+    plan: &crate::plan::Plan,
+) -> Result<u64> {
+    let columns = Vec::new();
+    let properties = plan.writer_properties(&columns)?;
+    let output = File::create(path).with_context(|| format!("create {}", path.display()))?;
+    let mut writer = ArrowWriter::try_new(output, batch.schema(), Some(properties))
+        .context("open the writer")?;
+    writer.write(&batch)?;
+    writer.close()?;
+    Ok(std::fs::metadata(path)?.len())
+}

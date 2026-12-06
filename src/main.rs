@@ -131,6 +131,13 @@ enum Command {
         settings: Vec<String>,
     },
 
+    /// Run the scripts in a directory as tests.
+    Test {
+        /// The directory of scripts.
+        #[arg(default_value = "test")]
+        directory: PathBuf,
+    },
+
     /// Run a Luau script, with the tool's API in it.
     Script {
         /// The script to run.
@@ -304,6 +311,16 @@ fn main() -> Result<()> {
                 target.display(),
                 bytes
             )?;
+        }
+        Command::Test { directory } => {
+            let (passed, failed, failures) = parquet_cli::lua::run_tests(&directory)?;
+            for (name, message) in &failures {
+                writeln!(out, "FAIL  {name}: {message}")?;
+            }
+            writeln!(out, "{passed} passed, {failed} failed")?;
+            if failed > 0 {
+                std::process::exit(1);
+            }
         }
         Command::Script { script, args } => {
             parquet_cli::lua::run_file(&script, &args)?;

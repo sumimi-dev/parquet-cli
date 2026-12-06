@@ -281,9 +281,42 @@ print("zstd:19 rewrites to " .. bench.runs[1].bytes)
 ```
 
 The API is `pqt.info` `pqt.schema` `pqt.columns` `pqt.advise` `pqt.compare`
-`pqt.bench` `pqt.sort` `pqt.project` `pqt.list` `pqt.lookup_cost` and
-`pqt.options` (the settings we know). A plan is a table; the translation to
-the writer happens in Rust.
+`pqt.bench` `pqt.sort` `pqt.project` `pqt.list` `pqt.lookup_cost`
+`pqt.prune` `pqt.rows` `pqt.write` and `pqt.options` (the settings we know).
+A plan is a table; the translation to the writer happens in Rust.
+
+`pqt.prune` is the one that makes this a lab rather than a reader: it answers
+**what the file's own statistics say a reader could skip** — a different number
+from what any engine actually read, and the gap between the two is where the
+problems are.
+
+```lua
+local stats = pqt.prune("events.parquet", { column = "id", op = ">", value = 90000 })
+print(stats.groups_read, "of", stats.groups_total, "row groups have to be read")
+```
+
+`pqt.rows` hands out batches (not rows), and `pqt.write` writes a table of
+records out as Parquet. The scripts also have `io`, `json`, `csv` and the file
+parts of `os` — Luau comes with the rest of the standard library.
+
+### The tests are written in Lua
+
+[`test/`](test) is the corpus: one experiment per file, each asserting what it
+found.
+
+```sh
+cargo run --release -- test test/
+```
+
+```
+6 passed, 0 failed
+OK  写了一份 28557 字节的文件，每列的份额都算得出来
+OK  排过序的文件，谓词 id>40000 只要读 2/10 个行组
+OK  同样的行，排过序的能跳，打乱的跳不掉 —— advise 也看得出来
+OK  CSV → Lua 过滤 → parquet：5000 行里留下 2500
+OK  两个片差在哪，compare 说得出来
+OK  一次查找读 23540 字节；zstd:19 比默认小 145516 字节
+```
 
 [`script/`](script) has seven you can run as they are:
 [`sort-and-prune.luau`](script/sort-and-prune.luau) (sorting, and what it does

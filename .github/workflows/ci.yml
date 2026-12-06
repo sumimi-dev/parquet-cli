@@ -34,3 +34,6 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
+
+      - name: The tests written in Lua
+        run: cargo run --release -- test test/

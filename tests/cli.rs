@@ -679,3 +679,57 @@ fn the_plan_knows_the_metadata_knobs() {
         .expect("the settings are readable");
     assert_eq!(properties.statistics_truncate_length(), Some(16));
 }
+
+#[test]
+fn the_prune_says_what_a_reader_could_skip() {
+    let directory = temporary_directory("prune");
+    let path = fixture(&directory);
+
+    // Every row group holds ids 1..3, so a predicate above them skips all.
+    let condition = serde_json::json!({ "column": "id", "op": ">", "value": 100 });
+    let condition = parquet_cli::prune::parse(&condition).expect("the condition is readable");
+    let result = parquet_cli::prune::prune(&path, &condition).expect("the prune works");
+
+    assert_eq!(result.groups_total, 1);
+    assert_eq!(result.groups_skipped, 1);
+    assert_eq!(result.groups_read, 0);
+    assert_eq!(result.rows_read, 0);
+    assert_eq!(result.bytes_read, 0);
+}
+
+#[test]
+fn the_prune_keeps_the_groups_that_may_match() {
+    let directory = temporary_directory("prune-keep");
+    let path = fixture(&directory);
+
+    let condition = serde_json::json!({ "column": "id", "op": "<", "value": 3 });
+    let condition = parquet_cli::prune::parse(&condition).expect("the condition is readable");
+    let result = parquet_cli::prune::prune(&path, &condition).expect("the prune works");
+
+    assert_eq!(result.groups_skipped, 0);
+    assert_eq!(result.groups_read, 1);
+    assert!(result.bytes_read > 0);
+}
+
+#[test]
+fn a_script_can_read_and_write_the_standard_libraries() {
+    let directory = temporary_directory("stdlib");
+    let target = directory.display().to_string();
+    let source = format!(
+        r#"
+        local target = "{target}"
+        io.write(target .. "/out.json", json.encode({{ n = 7 }}))
+        local back = json.decode(io.read(target .. "/out.json"))
+        assert(back.n == 7)
+        csv.write(target .. "/out.csv", {{ {{ "a", "b" }}, {{ "1", "2" }} }})
+        local rows = csv.read(target .. "/out.csv")
+        assert(rows[2][2] == "2")
+        os.mkdir(target .. "/sub")
+        assert(#os.listdir(target .. "/sub") == 0)
+        "#
+    );
+    let script = directory.join("script.luau");
+    std::fs::write(&script, source).expect("write the script");
+
+    parquet_cli::lua::run_file(&script, &[]).expect("the script runs");
+}

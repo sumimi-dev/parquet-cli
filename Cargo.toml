@@ -25,7 +25,7 @@ clap = { version = "4", features = ["derive"] }
 # Luau is the way in for scripts: everything the command line can do is
 # exposed to them, in DuckDB's vocabulary.
 mlua = { version = "0.12", features = ["luau", "serde", "serialize"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 # arrow-rs' Parquet implementation. The default features bring the codecs that
 # matter in practice (zstd, snappy, gzip, brotli, lz4) plus the Arrow bridge
 # for reading and writing row data.

@@ -435,6 +435,8 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         object.insert("min".into(), column.min.clone().unwrap_or(Value::Null));
         object.insert("max".into(), column.max.clone().unwrap_or(Value::Null));
         object.insert("compressed_size".into(), json!(column.compressed_size));
+        // The same number, under the name a script would reach for.
+        object.insert("bytes".into(), json!(column.compressed_size));
         object.insert("uncompressed_size".into(), json!(column.uncompressed_size));
         object.insert(
             "share".into(),

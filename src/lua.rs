@@ -19,6 +19,7 @@ use crate::plan::Plan;
 /// A Lua state with the tool's API in it.
 pub fn lua() -> Result<Lua> {
     let lua = Lua::new();
+    crate::stdlib::register(&lua).map_err(lua_error)?;
     register(&lua).map_err(lua_error)?;
     Ok(lua)
 }
@@ -42,6 +43,45 @@ pub fn run_file(path: &Path, args: &[String]) -> Result<()> {
         .set_name(path.display().to_string())
         .exec()
         .map_err(lua_error)
+}
+
+/// Run every script in a directory, and say which ones passed.
+///
+/// Each script is a test: it fails by raising an error.
+/// What the test run found: how many passed, how many failed, and why.
+pub type TestRun = (usize, usize, Vec<(String, String)>);
+
+pub fn run_tests(directory: &Path) -> Result<TestRun> {
+    let mut scripts: Vec<PathBuf> = std::fs::read_dir(directory)
+        .with_context(|| format!("read {}", directory.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.eq_ignore_ascii_case("luau"))
+                .unwrap_or(false)
+        })
+        .collect();
+    scripts.sort();
+
+    let mut passed = 0;
+    let mut failed = 0;
+    let mut failures = Vec::new();
+    for script in &scripts {
+        let name = script
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match run_file(script, &[]) {
+            Ok(()) => passed += 1,
+            Err(error) => {
+                failed += 1;
+                failures.push((name, error.to_string()));
+            }
+        }
+    }
+    Ok((passed, failed, failures))
 }
 
 /// Run a piece of code.
@@ -166,6 +206,67 @@ fn register(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     api.set(
+        "prune",
+        lua.create_function(|lua, (path, condition): (String, mlua::Table)| {
+            let json = crate::stdlib::to_json(&mlua::Value::Table(condition))?;
+            let condition = crate::prune::parse(&json).map_err(runtime_error)?;
+            let result =
+                crate::prune::prune(Path::new(&path), &condition).map_err(runtime_error)?;
+            lua.to_value(&result.to_json())
+        })?,
+    )?;
+
+    api.set(
+        "rows",
+        lua.create_function(|lua, (path, size): (String, Option<usize>)| {
+            let size = size.unwrap_or(1024).max(1);
+            let reader = crate::rows::reader(Path::new(&path), size).map_err(runtime_error)?;
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Some(reader)));
+            let next = state.clone();
+            lua.create_function(move |lua, ()| {
+                let mut state = next.borrow_mut();
+                let reader = match state.as_mut() {
+                    Some(reader) => reader,
+                    None => return Ok(mlua::Value::Nil),
+                };
+                match reader.next_batch() {
+                    Some(batch) => {
+                        let rows = batch_to_lua(lua, &batch)?;
+                        Ok(mlua::Value::Table(rows))
+                    }
+                    None => {
+                        *state = None;
+                        Ok(mlua::Value::Nil)
+                    }
+                }
+            })
+        })?,
+    )?;
+
+    api.set(
+        "write",
+        lua.create_function(
+            |lua, (path, rows, plan): (String, mlua::Table, Option<mlua::Table>)| {
+                let mut settings = Plan::new();
+                if let Some(options) = plan {
+                    for pair in options.pairs::<String, mlua::Value>() {
+                        let (name, value) =
+                            pair.map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
+                        settings
+                            .set(&name, &value_to_string(&value))
+                            .map_err(runtime_error)?;
+                    }
+                }
+                let records = crate::stdlib::to_json(&mlua::Value::Table(rows))?;
+                let batch = crate::rows::batch_from_json(&records).map_err(runtime_error)?;
+                let bytes = crate::rows::write_batch(Path::new(&path), batch, &settings)
+                    .map_err(runtime_error)?;
+                lua.to_value(&serde_json::json!({ "out": path, "bytes": bytes }))
+            },
+        )?,
+    )?;
+
+    api.set(
         "list",
         lua.create_function(|lua, (directory,): (String,)| {
             let mut names: Vec<String> = std::fs::read_dir(&directory)
@@ -239,6 +340,26 @@ fn register(lua: &Lua) -> mlua::Result<()> {
 /// Our error, as a Lua one.
 fn runtime_error(error: anyhow::Error) -> mlua::Error {
     mlua::Error::RuntimeError(error.to_string())
+}
+
+/// A batch of rows, as a Luau table of row tables.
+fn batch_to_lua(lua: &Lua, batch: &arrow_array::RecordBatch) -> Result<mlua::Table, mlua::Error> {
+    let schema = batch.schema();
+    let names: Vec<String> = schema
+        .fields()
+        .iter()
+        .map(|field| field.name().clone())
+        .collect();
+    let rows = lua.create_table()?;
+    for row in 0..batch.num_rows() {
+        let record = lua.create_table()?;
+        for (index, name) in names.iter().enumerate() {
+            let value = crate::value::cell(batch.column(index), row);
+            record.set(name.clone(), lua.to_value(&value)?)?;
+        }
+        rows.set(row + 1, record)?;
+    }
+    Ok(rows)
 }
 
 /// A plan's value, as the text the plan takes.

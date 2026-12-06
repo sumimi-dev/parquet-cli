@@ -248,8 +248,38 @@ print("zstd:19 rewrites to " .. bench.runs[1].bytes)
 ```
 
 API 是 `pqt.info` `pqt.schema` `pqt.columns` `pqt.advise` `pqt.compare` `pqt.bench`
-`pqt.sort` `pqt.project` `pqt.list` `pqt.lookup_cost` 与 `pqt.options`（我们认哪些设置）。
-**方案是一张表；翻译在 Rust 里**（一个 backend 一个函数）。
+`pqt.sort` `pqt.project` `pqt.list` `pqt.lookup_cost` `pqt.prune` `pqt.rows` `pqt.write`
+与 `pqt.options`（我们认哪些设置）。**方案是一张表；翻译在 Rust 里**（一个 backend 一个函数）。
+
+`pqt.prune` 是让它成为实验台而不只是读文件的那一条：它答的是
+「**文件自己的统计说读者能跳过什么**」—— 与任何一个引擎实际读了多少是**两个数**，
+而这两个数之间的差就是问题所在。
+
+```lua
+local stats = pqt.prune("events.parquet", { column = "id", op = ">", value = 90000 })
+print(stats.groups_read, "of", stats.groups_total, "row groups have to be read")
+```
+
+`pqt.rows` 是**按批**给（不是一行一行）；`pqt.write` 把一张记录表写成 parquet。
+脚本里还有 `io` · `json` · `csv` 与 `os` 的文件那几样（Luau 自带其余标准库）。
+
+### 测试是 Lua 写的
+
+[`test/`](test) 是测试集：一个实验一个文件，各自断言它量出来的东西。
+
+```sh
+cargo run --release -- test test/
+```
+
+```
+6 passed, 0 failed
+OK  写了一份 28557 字节的文件，每列的份额都算得出来
+OK  排过序的文件，谓词 id>40000 只要读 2/10 个行组
+OK  同样的行，排过序的能跳，打乱的跳不掉 —— advise 也看得出来
+OK  CSV → Lua 过滤 → parquet：5000 行里留下 2500
+OK  两个片差在哪，compare 说得出来
+OK  一次查找读 23540 字节；zstd:19 比默认小 145516 字节
+```
 
 [`script/`](script) 里有七个能直接跑的：
 [`sort-and-prune.luau`](script/sort-and-prune.luau)（排序这一格）·
