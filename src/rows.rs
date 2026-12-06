@@ -2,8 +2,10 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use arrow_array::{ArrayRef, RecordBatch};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
@@ -102,7 +104,12 @@ impl std::fmt::Display for ConvertFormat {
 }
 
 /// Write a file out as CSV, JSON, JSON lines, or a new Parquet file.
-pub fn convert(path: &Path, out: &Path, format: ConvertFormat) -> Result<()> {
+pub fn convert(
+    path: &Path,
+    out: &Path,
+    format: ConvertFormat,
+    columns: Option<&[String]>,
+) -> Result<()> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .with_context(|| format!("read the footer of {}", path.display()))?;
@@ -112,18 +119,48 @@ pub fn convert(path: &Path, out: &Path, format: ConvertFormat) -> Result<()> {
             let properties = WriterProperties::builder()
                 .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
                 .build();
+            let schema = builder.schema().clone();
+            let wanted = wanted_columns(&schema, columns)?;
+
+            // The new file has only the columns that were asked for.
+            let write_schema = match &wanted {
+                Some(wanted) => {
+                    let fields: Vec<arrow_schema::FieldRef> = wanted
+                        .iter()
+                        .map(|index| schema.fields()[*index].clone())
+                        .collect();
+                    Arc::new(arrow_schema::Schema::new(fields))
+                }
+                None => schema.clone(),
+            };
+
             let mut writer = ArrowWriter::try_new(
                 File::create(out).with_context(|| format!("create {}", out.display()))?,
-                builder.schema().clone(),
+                write_schema.clone(),
                 Some(properties),
             )?;
             for batch in builder.build()? {
-                writer.write(&batch?)?;
+                let batch = batch?;
+                let batch = match &wanted {
+                    Some(wanted) => {
+                        let kept: Vec<ArrayRef> = wanted
+                            .iter()
+                            .map(|index| batch.column(*index).clone())
+                            .collect();
+                        RecordBatch::try_new(write_schema.clone(), kept)?
+                    }
+                    None => batch,
+                };
+                writer.write(&batch)?;
             }
             writer.close()?;
         }
         ConvertFormat::Csv | ConvertFormat::Json | ConvertFormat::Jsonl => {
             let table = cat(&[path.to_path_buf()])?;
+            let table = match columns {
+                Some(names) => keep_columns(&table, names),
+                None => table,
+            };
             let mut handle =
                 File::create(out).with_context(|| format!("create {}", out.display()))?;
             let format = match format {
@@ -135,4 +172,45 @@ pub fn convert(path: &Path, out: &Path, format: ConvertFormat) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The columns to keep, and where they are.
+fn wanted_columns(
+    schema: &std::sync::Arc<arrow_schema::Schema>,
+    columns: Option<&[String]>,
+) -> Result<Option<Vec<usize>>> {
+    let names = match columns {
+        Some(names) => names,
+        None => return Ok(None),
+    };
+    let mut wanted = Vec::new();
+    for name in names {
+        let index = schema
+            .fields()
+            .iter()
+            .position(|field| field.name() == name)
+            .with_context(|| format!("the file has no column named {name}"))?;
+        wanted.push(index);
+    }
+    Ok(Some(wanted))
+}
+
+/// A table with only the named columns.
+fn keep_columns(table: &Table, names: &[String]) -> Table {
+    let keep: Vec<usize> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| names.contains(name))
+        .map(|(index, _)| index)
+        .collect();
+    let mut kept = Table::new(
+        keep.iter()
+            .map(|index| table.columns[*index].clone())
+            .collect(),
+    );
+    for row in &table.rows {
+        kept.push(keep.iter().map(|index| row[*index].clone()).collect());
+    }
+    kept
 }

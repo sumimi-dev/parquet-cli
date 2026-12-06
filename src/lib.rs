@@ -13,5 +13,6 @@ pub mod meta;
 pub mod output;
 pub mod plan;
 pub mod rows;
+pub mod sort;
 pub mod validate;
 pub mod value;

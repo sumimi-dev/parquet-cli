@@ -1,6 +1,6 @@
 [package]
 name = "parquet-cli"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -37,6 +37,9 @@ arrow-schema = "60"
 # `take` with an index of zeros turns a column into a constant one, which is
 # how the contrast measures what a column's values cost.
 arrow-select = "60"
+# The sort: writing a file in key order is what makes the row groups' min and
+# max worth something.
+arrow-ord = "60"
 
 [profile.release]
 opt-level = 3

@@ -214,15 +214,44 @@ The API is `pqt.info` `pqt.schema` `pqt.columns` `pqt.advise` `pqt.compare`
 `pqt.bench` `pqt.lookup_cost` and `pqt.options` (the settings we know).
 The scripts are Luau.
 
-[`examples/`](examples) has three you can run as they are:
-[`compact-vs-scannable.luau`](examples/compact-vs-scannable.luau) (the trade-off
+[`script/`](script) has seven you can run as they are:
+[`sort-and-prune.luau`](script/sort-and-prune.luau) (sorting, and what it does
+for pruning) · [`where-do-the-bytes-go.luau`](script/where-do-the-bytes-go.luau)
+(which column costs what) · [`tune-it.luau`](script/tune-it.luau) (write it another
+way and see what it weighs) ·
+[`compact-vs-scannable.luau`](script/compact-vs-scannable.luau) (the trade-off
 between a small file and a cheap lookup) ·
-[`where-do-the-bytes-go.luau`](examples/where-do-the-bytes-go.luau) (which column
-costs what) ·
-[`tune-it.luau`](examples/tune-it.luau) (write it another way and see what it weighs).
+[`write-only-what-you-read.luau`](script/write-only-what-you-read.luau) (keep only
+the columns you read) ·
+[`metadata-cost.luau`](script/metadata-cost.luau) (what the metadata costs) ·
+[`shard-check.luau`](script/shard-check.luau) (where a set of shards disagrees).
 
 [`skill/SKILL.md`](skill/SKILL.md) is the skill: it is how an agent is meant to
 drive this.
+
+### Three things worth doing
+
+**Sort it.** When the rows are in the order of the key you query by, the min and
+max of every row group say something, and a reader can skip the groups it does
+not need. It is worth bytes too.
+
+```sh
+pqt sort file.parquet --by id --out sorted.parquet
+```
+
+`pqt advise` says when a file is not in order: `not-sorted` means the row
+groups' ranges overlap, so a predicate cannot skip any of them.
+
+**Keep only the columns you read.**
+
+```sh
+pqt to file.parquet --out slim.parquet --format parquet --columns "id,country"
+```
+
+**Watch the metadata.** The footer is what every reader pays before it can read
+anything, and it grows with the number of row groups. `write_bloom_filter`,
+`statistics_truncate_length` and `write_page_index` each cost something — measure
+before turning them on.
 
 ### Checking a file
 

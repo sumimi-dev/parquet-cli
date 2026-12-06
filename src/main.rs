@@ -113,6 +113,24 @@ enum Command {
         keep: Option<PathBuf>,
     },
 
+    /// Write the file again, sorted by a key.
+    Sort {
+        /// The Parquet file.
+        file: PathBuf,
+        /// The column to sort by.
+        #[arg(long)]
+        by: String,
+        /// Sort downwards.
+        #[arg(long)]
+        descending: bool,
+        /// Where to write it.
+        #[arg(long)]
+        out: PathBuf,
+        /// The settings for the new file, in DuckDB's names.
+        #[arg(long = "with", value_name = "SETTING")]
+        settings: Vec<String>,
+    },
+
     /// Run a Luau script, with the tool's API in it.
     Script {
         /// The script to run.
@@ -148,6 +166,9 @@ enum Command {
         /// What to write.
         #[arg(long, value_enum, default_value_t = ConvertFormat::Csv)]
         format: ConvertFormat,
+        /// Only these columns, comma separated.
+        #[arg(long, value_name = "COLUMNS")]
+        columns: Option<String>,
     },
 }
 
@@ -262,6 +283,28 @@ fn main() -> Result<()> {
                 print_bench(&mut out, &result)?;
             }
         }
+        Command::Sort {
+            file,
+            by,
+            descending,
+            out: target,
+            settings,
+        } => {
+            let mut plan = parquet_cli::plan::Plan::new();
+            for option in &settings {
+                for (name, value) in parquet_cli::plan::parse_option(option)? {
+                    plan.set(&name, &value)?;
+                }
+            }
+            let bytes = parquet_cli::sort::sort_file(&file, &by, descending, &target, &plan)?;
+            writeln!(
+                out,
+                "{} -> {} ({} bytes)",
+                file.display(),
+                target.display(),
+                bytes
+            )?;
+        }
         Command::Script { script, args } => {
             parquet_cli::lua::run_file(&script, &args)?;
         }
@@ -304,8 +347,16 @@ fn main() -> Result<()> {
             file,
             out: target,
             format,
+            columns,
         } => {
-            rows::convert(&file, &target, format)?;
+            let columns: Option<Vec<String>> = columns.map(|names| {
+                names
+                    .split(',')
+                    .map(|name| name.trim().to_string())
+                    .filter(|name| !name.is_empty())
+                    .collect()
+            });
+            rows::convert(&file, &target, format, columns.as_deref())?;
             if cli.json {
                 writeln!(
                     out,

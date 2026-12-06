@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use anyhow::{anyhow, Context, Result};
 use parquet::basic::{Compression, Encoding};
 use parquet::file::metadata::KeyValue;
-use parquet::file::properties::{EnabledStatistics, WriterProperties, WriterVersion};
+use parquet::file::properties::{
+    BloomFilterPosition, EnabledStatistics, WriterProperties, WriterVersion,
+};
 use parquet::schema::types::ColumnPath;
 
 /// The options we know about, and whether we can do them yet.
@@ -44,7 +46,40 @@ const KNOWN: &[(&str, bool)] = &[
     ("dictionary", true),
     // Ours: the encoding, for every column or for one.
     ("encoding", true),
+    // Ours (Arrow has them, DuckDB does not): the knobs that make the
+    // metadata smaller.
+    ("statistics_truncate_length", true),
+    ("column_index_truncate_length", true),
+    ("write_row_group_number_distinct_values", true),
+    ("data_page_row_count_limit", true),
+    ("write_page_header_statistics", true),
+    ("bloom_filter_max_ndv", true),
+    ("bloom_filter_position", true),
+    ("bloom_filter_for_dictionary_encoded_chunks", true),
+    ("created_by", true),
 ];
+
+/// The columns of a file, with how many different values they have when the
+/// plan needs to know.
+pub fn columns_of(path: &std::path::Path, plan: &Plan, rows: i64) -> Result<Vec<Column>> {
+    let facts = crate::meta::column_facts(path, false)?;
+    let mut columns: Vec<Column> = facts
+        .iter()
+        .map(|column| Column {
+            name: column.name.clone(),
+            distinct: None,
+            rows,
+        })
+        .collect();
+
+    if plan.needs_distinct() {
+        let distinct = crate::meta::scan_distinct(path)?;
+        for (index, column) in columns.iter_mut().enumerate() {
+            column.distinct = distinct.get(index).map(|values| values.len() as u64);
+        }
+    }
+    Ok(columns)
+}
 
 /// The options we know, and whether we can do them yet.
 pub fn known_options() -> Vec<(&'static str, bool)> {
@@ -198,6 +233,57 @@ impl Plan {
         }
         if let Some(encoding) = self.get("encoding") {
             properties = properties.set_encoding(encoding_of(encoding)?);
+        }
+        if let Some(length) = self.get("statistics_truncate_length") {
+            properties = properties.set_statistics_truncate_length(Some(number(
+                length,
+                "statistics_truncate_length",
+            )?));
+        }
+        if let Some(length) = self.get("column_index_truncate_length") {
+            properties = properties.set_column_index_truncate_length(Some(number(
+                length,
+                "column_index_truncate_length",
+            )?));
+        }
+        if let Some(on) = self.get("write_row_group_number_distinct_values") {
+            properties = properties.set_write_row_group_number_distinct_values(on_off(
+                on,
+                "write_row_group_number_distinct_values",
+            )?);
+        }
+        if let Some(rows) = self.get("data_page_row_count_limit") {
+            properties = properties
+                .set_data_page_row_count_limit(number(rows, "data_page_row_count_limit")?);
+        }
+        if let Some(on) = self.get("write_page_header_statistics") {
+            properties = properties
+                .set_write_page_header_statistics(on_off(on, "write_page_header_statistics")?);
+        }
+        if let Some(count) = self.get("bloom_filter_max_ndv") {
+            properties =
+                properties.set_bloom_filter_max_ndv(number(count, "bloom_filter_max_ndv")? as u64);
+        }
+        if let Some(position) = self.get("bloom_filter_position") {
+            properties =
+                properties.set_bloom_filter_position(match position.to_lowercase().as_str() {
+                    "after-row-group" => BloomFilterPosition::AfterRowGroup,
+                    "end" => BloomFilterPosition::End,
+                    other => {
+                        return Err(anyhow!(
+                            "bloom_filter_position takes after-row-group or end, not {other}"
+                        ))
+                    }
+                });
+        }
+        if let Some(on) = self.get("bloom_filter_for_dictionary_encoded_chunks") {
+            properties = properties.set_bloom_filter_for_dictionary_encoded_chunks(on_off(
+                on,
+                "bloom_filter_for_dictionary_encoded_chunks",
+            )?);
+        }
+        if let Some(name) = self.get("created_by") {
+            properties = properties.set_created_by(name.to_string());
         }
         if let Some(on) = self.get("dictionary") {
             properties = properties.set_dictionary_enabled(on_off(on, "dictionary")?);

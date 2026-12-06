@@ -1,12 +1,13 @@
 ---
 name: parquet-cli
-description: 用 pqt 看 Parquet 文件 —— 每列占多少字节、一次查找要读多少、这份文件该怎么写才更划算。什么时候用：有人问「这个 parquet 文件多大 / 为什么读它这么贵 / 怎么写才省」的时候；或者要量一组 parquet 文件之间的差别。
+description: 用 pqt 看 Parquet 文件 —— 每列占多少字节、一次查找要读多少、这份文件该怎么写才更划算。什么时候用：有人问「这个 parquet 文件多大 / 为什么读它这么贵 / 怎么写才省 / 这个文件能不能剪枝」的时候；或者要量一组 parquet 文件之间的差别。
 ---
 
-# pqt：看 Parquet 文件
+# pqt：Parquet 的实验台
 
-`pqt` 是一个 Parquet 的命令行工具。两个方向：**文件多小**（compact）与
-**取得多省**（scanning）—— 这两个方向互相拉扯，pqt 的活是把取舍量出来。
+`pqt` 有两个方向要照顾：**文件多小**（compact）与 **取得多省**（scanning）。
+这两个方向**互相拉扯**：页脚小了剪枝就弱，元数据大了每次查找的固定成本就高。
+pqt 的活不是给一个「最佳」，是**把取舍量出来**。
 
 ## 装
 
@@ -14,77 +15,119 @@ description: 用 pqt 看 Parquet 文件 —— 每列占多少字节、一次查
 cargo install parquet-cli     # 命令叫 pqt
 ```
 
-## 先看这三样
+## 一 · 先量，别猜
 
 ```sh
 pqt info file.parquet --lookup-cost   # 页脚多大 · 一次查找读多少 · 行组怎么分
-pqt columns file.parquet              # 每一列的值数、空值、上下界、字节
-pqt advise file.parquet              # 该改什么（类型宽不宽、字典值不值、行组太小…）
+pqt columns file.parquet              # 每一列的值数、空值、上下界、字节、占比
+pqt advise file.parquet              # 该改什么
+pqt compare shards/                  # 几个文件之间哪里不一致
 ```
 
-`pqt info --lookup-cost` 答的是「取一次要多少字节」：
+**每条命令都有 `--json`**（给程序读一个对象）；默认给人看的是表。
+**`pqt bench`** 是那一支：把文件再写一遍，报它多重。
 
-```
-  the footer      25830 bytes (every reader pays this first)
-  one row group   99572 bytes (average), 102166 bytes (largest)
-  ⇒ typical       125402 bytes, worst 127996 bytes
-  rows per group  10000 (average), 7840 to 10240 (not even)
-```
+## 二 · 词表是 DuckDB 的
 
-**行组大小不均匀（`not even`）通常意味着剪枝用不上**：行组的 min/max 不相交，
-读的人就没法跳过任何一个行组。
+`pqt bench --with "compression=zstd" --with "compression_level=19"` —— 名字取自 DuckDB 的
+`COPY ... TO` 选项（`parquet_extension.cpp` 的 `copy_options`），短写法也认（`zstd:19`）。
 
-## 几组文件之间比
+常用的：
+
+| 选项 | 意思 |
+|---|---|
+| `compression` / `codec` / `compression_level` | 压缩器与级别（uncompressed · snappy · gzip · lzo · brotli · lz4 · zstd） |
+| `row_group_size` / `row_group_size_bytes` | 一个行组多少行 / 多少字节 |
+| `data_page_size_limit` / `dictionary_size_limit` | 数据页与字典页多大 |
+| `write_bloom_filter` / `bloom_filter_false_positive_ratio` | 点查用的 bloom filter |
+| `write_page_index` | 写不写页索引（拆成「offset index」与「每页统计」两个旋钮） |
+| `parquet_version` | v1 / v2（数据页版本） |
+| `kv_metadata` | key-value 元数据 |
+| `statistics_truncate_length` / `column_index_truncate_length` | 统计截断（元数据因此变小） |
+| `write_row_group_number_distinct_values` | 每个行组写不同值的个数（剪枝用） |
+| `dictionary` / `dictionary.<列>` | 字典开或关 |
+| `encoding` / `encoding.<列>` | 编码（plain · delta · delta-length-bytes） |
+
+**我们自己的一个**：`dictionary_compression_ratio_threshold` —— 一列的不同值超过行数的这个比例，
+字典就不划算（值不重复 ⇒ 字典白占地方还多一次索引），就不给它上字典。
+**这一条常常就是「我们写的比 DuckDB 大的」的全部原因**：同一个 10 万行的文件，
+DuckDB 写的 1,021,553 字节，我们按文件自己的设置写是 1,322,595（+29.5%），
+加上这个阈值是 972,577（−4.8%）。
+
+**名字写错会报错**（`unknown option: compresion`），**还没做的选项会明说**
+（`field_ids is a DuckDB option we do not do yet`）—— 不会静默无效。
+
+## 三 · 三个最值钱的玩法
+
+### 1 · 排序（compact 与 scanning 两头都赚）
 
 ```sh
-pqt compare shards/            # 目录会往下走（site/week=…/table.parquet 那种形状）
+pqt sort file.parquet --by id --out sorted.parquet
 ```
 
-它会报：**少了列** · **多了列** · **类型变了**（这三个是 error）· 某一列的字节涨了两倍以上。
-一个 glob 里的片必须 schema 完全一致，而跑偏的方式是**阴的**：多一列 ⇒ 那一列的值被静默丢掉。
-所以这个命令是那个静默失败的前哨。
+按查询键排过之后：行组的 min/max 才互不相交 ⇒ 带谓词的查找能跳过行组；
+同一批值压得也更好（实测打乱与排序差 26.8%）。
 
-## 再写一遍，比大小
+**`pqt advise` 会告诉你有没有这一层**：列 `not-sorted` ⇒ 「行组区间互相重叠（9/10）⇒
+带谓词的查找读不了几个行组」。
+
+### 2 · 只写要读的那几列
 
 ```sh
-pqt bench file.parquet --with "compression=zstd" --with "compression_level=19"
-pqt bench file.parquet --sweep          # 一次只动一个旋钮
-pqt bench file.parquet --out other.parquet   # 把重写出来的那一份留下来
+pqt to file.parquet --out slim.parquet --format parquet --columns "id,country"
 ```
 
-**设置的名字是 DuckDB 的**（`COPY ... TO` 的那些选项），短写法也认（`zstd:19`）：
-`compression` `compression_level` `row_group_size` `row_group_size_bytes`
-`data_page_size_limit` `dictionary_size_limit` `write_bloom_filter`
-`bloom_filter_false_positive_ratio` `write_page_index` `parquet_version` `kv_metadata`。
-按列给：`dictionary.id=off`。
+没人读的列，写它就是白占地方（实测那个 10 万行的文件，四列留两列：省 67.2%）。
 
-我们自己的一个：**`dictionary_compression_ratio_threshold`** —— 一列的不同值超过行数的
-这个比例，字典就不划算（值不重复 ⇒ 字典白占地方还多一次索引），就不给它上字典。
-这一条常常就是「我们写的比 DuckDB 大的」的全部原因。
+### 3 · 元数据的账
 
-## 脚本（Luau）
+页脚是每个读者先付的固定成本，它随行组数涨。`write_bloom_filter`、
+`statistics_truncate_length`、`write_page_index` 每一个都要花钱：
+**先量，再决定开哪个**（`script/metadata-cost.luau` 就是量这个的）。
 
-命令行的每个能力都在脚本里，词表也是 DuckDB 的：
+## 四 · 脚本（Luau）：这一套的正面
+
+命令行的每个能力都在脚本里，**方案是一张表**，**翻译在 Rust 里**（一个 backend 一个函数）。
 
 ```sh
-pqt script experiment.luau
+pqt script experiment.luau file.parquet
 ```
 
 ```lua
-local facts = pqt.info("events.parquet")
-local cost = pqt.lookup_cost("events.parquet")
-local columns = pqt.columns("events.parquet", true)     -- true = 读数据
-local advice = pqt.advise("events.parquet", false, 1)  -- 第三个 = 常量对照几列
-local bench = pqt.bench("events.parquet", { compression = "zstd", compression_level = 19 })
+local facts = pqt.info("file.parquet")
+local cost = pqt.lookup_cost("file.parquet")
+local columns = pqt.columns("file.parquet", true)     -- true = 读数据
+local advice = pqt.advise("file.parquet", false, 1)  -- 第三个 = 常量对照几列
+local bench = pqt.bench("file.parquet", { compression = "zstd", compression_level = 19 })
+local sorted = pqt.sort("file.parquet", "id", "sorted.parquet", false, nil)
+local slim = pqt.project("file.parquet", "slim.parquet", { "id", "country" })
+local names = pqt.list("shards/")
 local options = pqt.options()                          -- 我们认哪些设置
 ```
 
-`examples/` 里有三个可以直接改着跑的脚本：
-`compact-vs-scannable.luau`（compact 与 scanning 的取舍）·
-`where-do-the-bytes-go.luau`（钱花在哪）· `tune-it.luau`（调写法，比大小）。
+`script/` 里有七个能直接跑的（改着跑也行）：
+`sort-and-prune`（排序这一格）· `where-do-the-bytes-go`（钱花在哪）·
+`tune-it`（调写法比大小）· `compact-vs-scannable`（两个方向的取舍）·
+`write-only-what-you-read`（只留要读的列）· `metadata-cost`（元数据的账）·
+`shard-check`（一批片之间对一遍）。
 
-## 注意
+**写脚本时记住三件事**：
+- **Luau 没有 `string.trim`**（用 `string.match(name, "^%s*(.-)%s*$")`）；
+- 传给脚本的参数在 `arg[1]` 起（`arg[0]` 是脚本自己）；
+- **量出来的数才是结论** —— 别用「应该会」代替 `pqt bench` 的一次。
 
-- `--json` 让每条命令输出一个对象（给程序读）；默认是给人看的表。
-- `pqt validate` 检查文件本身（行数对不对、列块有没有重叠），不通过时退出码 1。
-- 大文件上 `--scan` 与 `--contrast` 都要读数据，慢；不需要就别开。
+## 五 · 几条容易搞错的
+
+- **`pqt info --lookup-cost` 的「一次查找读多少」假设文件按查询键排过**；没排过的话，
+  一个谓词要读很多个行组（看 `advise` 的 `not-sorted`）。
+- **一个 glob 里的片必须 schema 完全一致**，而跑偏的方式是**阴的**：多一列 ⇒ 那一列的值被
+  **静默丢掉**（第一个片的 schema 说了算）；类型不同才报错。⇒ `pqt compare` 是那个静默失败的前哨。
+- **`pqt bench` 报的是「用我们的 writer 写会多重」**，不是「DuckDB 的 writer 写会多重」——
+  设置之间可比，跟别的 writer 不可比。
+- **`pqt sort` 在内存里排** ⇒ 大文件要小心。
+
+## 六 · 相关
+
+- 词表与来历：<https://github.com/sumimi-dev/mneme/issues/320>
+- 主人开的那四条（页脚多大 · 一次查找读多少 · 每行组的统计 · 再写一遍比大小）：
+  <https://github.com/sumimi-dev/parquet-cli/issues/1>

@@ -128,6 +128,77 @@ fn register(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     api.set(
+        "sort",
+        lua.create_function(
+            |lua,
+             (path, by, out, descending, plan): (
+                String,
+                String,
+                String,
+                Option<bool>,
+                Option<mlua::Table>,
+            )| {
+                let mut settings = Plan::new();
+                if let Some(options) = plan {
+                    for pair in options.pairs::<String, mlua::Value>() {
+                        let (name, value) =
+                            pair.map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
+                        settings
+                            .set(&name, &value_to_string(&value))
+                            .map_err(runtime_error)?;
+                    }
+                }
+                let bytes = crate::sort::sort_file(
+                    Path::new(&path),
+                    &by,
+                    descending.unwrap_or(false),
+                    Path::new(&out),
+                    &settings,
+                )
+                .map_err(runtime_error)?;
+                lua.to_value(&serde_json::json!({
+                    "file": path,
+                    "out": out,
+                    "bytes": bytes,
+                }))
+            },
+        )?,
+    )?;
+
+    api.set(
+        "list",
+        lua.create_function(|lua, (directory,): (String,)| {
+            let mut names: Vec<String> = std::fs::read_dir(&directory)
+                .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            lua.to_value(&names)
+        })?,
+    )?;
+
+    api.set(
+        "project",
+        lua.create_function(|lua, (path, out, columns): (String, String, Vec<String>)| {
+            crate::rows::convert(
+                Path::new(&path),
+                Path::new(&out),
+                crate::rows::ConvertFormat::Parquet,
+                Some(&columns),
+            )
+            .map_err(runtime_error)?;
+            let bytes = std::fs::metadata(&out).map(|meta| meta.len()).unwrap_or(0);
+            lua.to_value(&serde_json::json!({
+                "file": path,
+                "out": out,
+                "bytes": bytes,
+                "columns": columns,
+            }))
+        })?,
+    )?;
+
+    api.set(
         "lookup_cost",
         lua.create_function(|lua, (path,): (String,)| {
             let facts = meta::file_facts(Path::new(&path)).map_err(runtime_error)?;

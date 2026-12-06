@@ -13,7 +13,7 @@ use parquet::arrow::arrow_writer::ArrowWriter;
 use serde_json::{json, Map, Value};
 
 use crate::meta::{self, FileFacts};
-use crate::plan::{self, Column, Plan};
+use crate::plan::{self, Plan};
 
 /// One run and what it weighed.
 #[derive(Clone, Debug)]
@@ -188,7 +188,7 @@ fn describe(plan: &Plan) -> String {
 /// Read a file and write it again with these settings. The original is left
 /// alone.
 fn rewrite(path: &Path, plan: &Plan, rows: i64, keep: Option<&Path>) -> Result<u64> {
-    let columns = columns_of(path, plan, rows)?;
+    let columns = plan::columns_of(path, plan, rows)?;
     let properties = plan.writer_properties(&columns)?;
 
     let file = File::open(path)?;
@@ -211,28 +211,6 @@ fn rewrite(path: &Path, plan: &Plan, rows: i64, keep: Option<&Path>) -> Result<u
         let _ = std::fs::remove_file(&target);
     }
     Ok(size)
-}
-
-/// The columns of a file, with how many different values they have when the
-/// plan needs to know.
-fn columns_of(path: &Path, plan: &Plan, rows: i64) -> Result<Vec<Column>> {
-    let facts = meta::column_facts(path, false)?;
-    let mut columns: Vec<Column> = facts
-        .iter()
-        .map(|column| Column {
-            name: column.name.clone(),
-            distinct: None,
-            rows,
-        })
-        .collect();
-
-    if plan.needs_distinct() {
-        let distinct = meta::scan_distinct(path)?;
-        for (index, column) in columns.iter_mut().enumerate() {
-            column.distinct = distinct.get(index).map(|values| values.len() as u64);
-        }
-    }
-    Ok(columns)
 }
 
 /// A temporary file to write the rewritten file into.

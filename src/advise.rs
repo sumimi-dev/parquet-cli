@@ -177,6 +177,78 @@ pub fn advise(path: &Path, scan: bool, contrast: Option<usize>) -> Result<Advice
     })
 }
 
+/// A column whose row groups all cover the same ground.
+///
+/// When the rows are in order, each row group's min and max say something and
+/// a reader can skip the groups it does not need. When they are not, every
+/// group covers the whole range and nothing can be skipped.
+fn not_sorted(column: &ColumnFacts) -> Option<Finding> {
+    let groups = &column.row_groups;
+    if groups.len() < 3 {
+        return None;
+    }
+    let mut overlapping = 0;
+    for pair in groups.windows(2) {
+        let (Some(first_min), Some(first_max), Some(second_min), Some(second_max)) =
+            (&pair[0].min, &pair[0].max, &pair[1].min, &pair[1].max)
+        else {
+            continue;
+        };
+        if overlaps(first_min, first_max, second_min, second_max) {
+            overlapping += 1;
+        }
+    }
+    let count = groups.len();
+    if overlapping * 2 <= count {
+        return None;
+    }
+    Some(Finding {
+        rule: "not-sorted",
+        severity: "warning",
+        column: Some(column.name.clone()),
+        message: format!(
+            "这一列的行组区间互相重叠（{overlapping}/{count}）⇒ 带谓词的查找读不了几个行组；按它排序再写，剪枝才用得上"
+        ),
+        numbers: Some(json!({
+            "overlapping_groups": overlapping,
+            "groups": count,
+        })),
+    })
+}
+
+/// Whether two ranges share any ground.
+fn overlaps(first_min: &Value, first_max: &Value, second_min: &Value, second_max: &Value) -> bool {
+    // Each range has to be in order, and the two must share ground.
+    let (Some(first_ordered), Some(second_ordered)) = (
+        compare(first_min, first_max).map(|order| order.is_le()),
+        compare(second_min, second_max).map(|order| order.is_le()),
+    ) else {
+        return false;
+    };
+    if !first_ordered || !second_ordered {
+        return false;
+    }
+    let first_before_second = compare(first_min, second_max)
+        .map(|order| order.is_le())
+        .unwrap_or(false);
+    let second_before_first = compare(second_min, first_max)
+        .map(|order| order.is_le())
+        .unwrap_or(false);
+    first_before_second && second_before_first
+}
+
+/// Compare two values, when they can be compared.
+fn compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => left
+            .as_f64()
+            .zip(right.as_f64())
+            .and_then(|(left, right)| left.partial_cmp(&right)),
+        (Value::String(left), Value::String(right)) => Some(left.cmp(right)),
+        _ => None,
+    }
+}
+
 /// The rules that read only the footer.
 fn rules(file: &FileFacts, columns: &[ColumnFacts]) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -192,6 +264,9 @@ fn rules(file: &FileFacts, columns: &[ColumnFacts]) -> Vec<Finding> {
             findings.push(finding);
         }
         if let Some(finding) = constant_column(column) {
+            findings.push(finding);
+        }
+        if let Some(finding) = not_sorted(column) {
             findings.push(finding);
         }
     }

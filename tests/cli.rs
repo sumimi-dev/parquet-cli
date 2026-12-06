@@ -177,7 +177,7 @@ fn a_file_can_be_converted() {
     let path = fixture(&directory);
     let out = directory.join("events.csv");
 
-    rows::convert(&path, &out, rows::ConvertFormat::Csv).expect("the conversion works");
+    rows::convert(&path, &out, rows::ConvertFormat::Csv, None).expect("the conversion works");
     let text = std::fs::read_to_string(&out).expect("the output is readable");
     assert!(text.starts_with("id,path,score,ok"), "the header: {text}");
     assert!(text.contains("1,/a,1.5,true"), "the row: {text}");
@@ -598,4 +598,84 @@ fn a_script_gets_the_plan_vocabulary() {
     assert!(output.status.success(), "the command failed");
     let text = String::from_utf8(output.stdout).expect("utf8");
     assert!(text.contains("true"), "the option is listed: {text}");
+}
+
+#[test]
+fn the_sort_puts_the_rows_in_order() {
+    let directory = temporary_directory("sort");
+    let path = fixture(&directory);
+    let out = directory.join("sorted.parquet");
+
+    let bytes = parquet_cli::sort::sort_file(&path, "id", false, &out, &plan::Plan::new())
+        .expect("the sort works");
+    assert!(bytes > 0);
+
+    let table = rows::head(&out, 3).expect("the rows are readable");
+    assert_eq!(table.rows[0][0], serde_json::json!(1));
+    assert_eq!(table.rows[1][0], serde_json::json!(2));
+    assert_eq!(table.rows[2][0], serde_json::json!(3));
+}
+
+#[test]
+fn the_advice_says_when_the_rows_are_not_in_order() {
+    let directory = temporary_directory("not-sorted");
+    // Three row groups whose ranges all overlap: the rows are not in order.
+    let schema = Schema::new(vec![Field::new("id", DataType::Int64, false)]);
+    let ids: ArrayRef = Arc::new(Int64Array::from(
+        (0..3000)
+            .map(|index| (index % 3) as i64)
+            .collect::<Vec<i64>>(),
+    ));
+    let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![ids]).expect("the batch");
+    let path = directory.join("shuffled.parquet");
+    let file = File::create(&path).expect("create the fixture");
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(1000))
+        .build();
+    let mut writer =
+        ArrowWriter::try_new(file, Arc::new(schema), Some(properties)).expect("the writer opens");
+    writer.write(&batch).expect("write the batch");
+    writer.close().expect("close the file");
+
+    let advice = advise::advise(&path, false, None).expect("the advice is readable");
+    assert!(
+        advice
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "not-sorted"),
+        "{:?}",
+        advice.findings
+    );
+}
+
+#[test]
+fn the_projection_drops_the_columns() {
+    let directory = temporary_directory("project");
+    let path = fixture(&directory);
+    let out = directory.join("slim.parquet");
+
+    rows::convert(
+        &path,
+        &out,
+        rows::ConvertFormat::Parquet,
+        Some(&["id".to_string(), "path".to_string()]),
+    )
+    .expect("the conversion works");
+
+    let facts = meta::facts(&out).expect("the facts are readable");
+    assert_eq!(facts["columns"], 2);
+}
+
+#[test]
+fn the_plan_knows_the_metadata_knobs() {
+    let mut plan = plan::Plan::new();
+    plan.set("statistics_truncate_length", "16").expect("known");
+    plan.set("write_bloom_filter", "on").expect("known");
+    plan.set("write_page_index", "off").expect("known");
+    assert_eq!(plan.get("statistics_truncate_length"), Some("16"));
+
+    let properties = plan
+        .writer_properties(&[])
+        .expect("the settings are readable");
+    assert_eq!(properties.statistics_truncate_length(), Some(16));
 }
