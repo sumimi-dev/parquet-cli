@@ -1,11 +1,22 @@
 # parquet-cli
 
+[简体中文](README.zh-CN.md) | English
+
 A Parquet CLI for AI agents.
 
-It answers the three questions a program has about a Parquet file: **what is in
-it**, **how big is it**, and **what does the data look like**. Every command is
-non-interactive, and every command has a JSON form, so the caller is usually a
-script rather than a person.
+Parquet is a format, and **how the data is laid out has degrees of freedom**.
+DuckDB made its own trade-offs; there are empty positions between them.
+`pqt` is a bench for that space: it measures a file, says what could be
+better, and lets you write it another way to see what it weighs.
+
+Two directions have to be looked after, and they pull against each other:
+**compact** (a small file) and **scanning** (a cheap read). `pqt` does not give
+you one "best" — it makes the trade-off visible.
+
+Every command is non-interactive, and every command has a JSON form, so the
+caller is usually a script rather than a person.
+
+> The tool's own messages are in Chinese for now; the numbers are the point.
 
 ## Install
 
@@ -21,16 +32,17 @@ The binary is called `pqt`.
 pqt info events.parquet          # size, rows, row groups, who wrote it
 pqt info events.parquet --lookup-cost  # what one lookup reads
 pqt info events.parquet --row-groups  # the row groups, with their sizes
-pqt bench events.parquet --with "zstd:19"  # what it would weigh written that way
 pqt schema events.parquet        # the columns and their types
 pqt columns events.parquet       # per-column statistics
 pqt columns events.parquet --scan  # ... and the exact distinct counts
 pqt advise events.parquet        # what could be better about this file
 pqt compare shards/              # where several files disagree with each other
+pqt bench events.parquet --with "zstd:19"  # what it would weigh written that way
+pqt sort events.parquet --by id --out sorted.parquet  # write it again, in order
+pqt to events.parquet --out events.csv --format csv
 pqt head events.parquet -n 5     # the first rows
 pqt cat a.parquet b.parquet      # the rows of several files
 pqt validate events.parquet      # is the file sound?
-pqt to events.parquet --out events.csv --format csv
 ```
 
 ### The JSON form
@@ -93,11 +105,11 @@ A compression experiment is one question: *what would this file weigh if it
 were written this way?* `pqt bench` answers it.
 
 ```sh
-pqt bench events.parquet --with "zstd:19" --with "row-group:1000"
+pqt bench events.parquet --with "zstd:19" --with "row_group_size=1000"
 ```
 
 ```
-the settings you asked for  (ZSTD(ZstdLevel(19)), row-group:1000, dictionary:on, data-page:v1)
+the settings you asked for  (compression=zstd, compression_level=19, row_group_size=1000, …)
   rewritten     792550 bytes
   difference    -229003 bytes (-22.4%)
 ```
@@ -118,8 +130,26 @@ The short form works too (`zstd:19`, `row-group:1000`, `dictionary:off`).
 `--sweep` tries one setting at a time, starting from the file's own, and
 reports what each weighs. The file being read is never touched.
 
-Two of the options are ours. `dictionary=off` turns the dictionary off (or on
-for one column: `dictionary.id=off`). And
+The options it knows:
+
+| Option | What it does |
+|---|---|
+| `compression` / `codec` / `compression_level` | the codec (uncompressed · snappy · gzip · lzo · brotli · lz4 · zstd) and its level |
+| `row_group_size` / `row_group_size_bytes` | how many rows / bytes in a row group |
+| `data_page_size_limit` / `dictionary_size_limit` | how big a data page or a dictionary page may get |
+| `write_bloom_filter` / `bloom_filter_false_positive_ratio` / `bloom_filter_max_ndv` | the bloom filter a point lookup uses |
+| `write_page_index` | whether the page index is written (the offset index and the per-page statistics) |
+| `parquet_version` | v1 or v2 (the data page version) |
+| `kv_metadata` | key-value metadata |
+| `statistics_truncate_length` / `column_index_truncate_length` | how long the statistics may get (the metadata gets smaller) |
+| `write_row_group_number_distinct_values` | the distinct count per row group (pruning uses it) |
+| `dictionary` / `dictionary.<column>` | the dictionary, for every column or for one |
+| `encoding` / `encoding.<column>` | the encoding (plain · delta · delta-length-bytes) |
+| `data_page_row_count_limit` | rows per data page |
+| `created_by` | who wrote it |
+
+Two of them are ours. `dictionary=off` turns the dictionary off (or on for one
+column: `dictionary.id=off`). And
 **`dictionary_compression_ratio_threshold`** says how much of a column's rows
 may have a different value before the dictionary stops paying for itself — a
 column above it is written without one. DuckDB decides this on its own (and
@@ -133,6 +163,10 @@ written by DuckDB with Snappy:
 | DuckDB's file | 1,021,553 |
 | ours, with the file's own settings | 1,322,595 (+29.5%) |
 | **ours, with `dictionary_compression_ratio_threshold=0.5`** | **972,577 (−4.8%)** |
+
+A misspelled option is an error (`unknown option: compresion`), and an option
+we do not do yet says so (`field_ids is a DuckDB option we do not do yet`) —
+nothing is quietly ignored.
 
 ### Advising on a file
 
@@ -156,8 +190,9 @@ warning  column-dominates     score: 这一列占了全文件的 51.5%（525980 
 The rules it knows: a type that is wider than the values need, a string column
 whose values repeat but that was written without a dictionary, a column that
 takes most of the file, a column that is mostly empty, a column whose values
-are all the same, row groups that are too small, and a footer that takes a
-big share of the file.
+are all the same, a column whose row groups overlap (the rows are not in
+order), row groups that are too small, and a footer that takes a big share of
+the file.
 
 `--scan` reads the data as well, so the advice can use the distinct values.
 `--contrast N` goes one step further: it rewrites the `N` largest columns with
@@ -193,10 +228,45 @@ does not define what the others look like. It reports the columns that are
 missing or extra, the columns whose type changed, and the columns whose bytes
 changed a lot.
 
+### Three things worth doing
+
+**Sort it.** When the rows are in the order of the key you query by, the min and
+max of every row group say something, and a reader can skip the groups it does
+not need. It is worth bytes too: the same values shuffled and then written again
+came out 26.8% bigger.
+
+```sh
+pqt sort file.parquet --by id --out sorted.parquet
+```
+
+`pqt advise` says when a file is not in order: `not-sorted` means the row
+groups' ranges overlap, so a predicate cannot skip any of them.
+
+**Keep only the columns you read.**
+
+```sh
+pqt to file.parquet --out slim.parquet --format parquet --columns "id,country"
+```
+
+On the file above, four columns down to two saved 67.2%.
+
+**Watch the metadata.** The footer is what every reader pays before it can read
+anything, and it grows with the number of row groups. `write_bloom_filter`,
+`statistics_truncate_length` and `write_page_index` each cost something — measure
+before turning them on.
+
+### Checking a file
+
+`pqt validate` compares the footer with the file's own bytes: the row
+counts have to add up, the column chunks have to fit inside the file, and they
+must not overlap. It exits with 1 when something is wrong, so it can be used in
+a pipeline.
+
 ### Scripts
 
 Everything the command line can do is in the scripts too, in the same
-vocabulary, and a script can put them together however it likes.
+vocabulary, and a script can put them together however it likes. The scripts
+are Luau.
 
 ```sh
 pqt script experiment.luau file.parquet
@@ -211,8 +281,9 @@ print("zstd:19 rewrites to " .. bench.runs[1].bytes)
 ```
 
 The API is `pqt.info` `pqt.schema` `pqt.columns` `pqt.advise` `pqt.compare`
-`pqt.bench` `pqt.lookup_cost` and `pqt.options` (the settings we know).
-The scripts are Luau.
+`pqt.bench` `pqt.sort` `pqt.project` `pqt.list` `pqt.lookup_cost` and
+`pqt.options` (the settings we know). A plan is a table; the translation to
+the writer happens in Rust.
 
 [`script/`](script) has seven you can run as they are:
 [`sort-and-prune.luau`](script/sort-and-prune.luau) (sorting, and what it does
@@ -229,37 +300,6 @@ the columns you read) ·
 [`skill/SKILL.md`](skill/SKILL.md) is the skill: it is how an agent is meant to
 drive this.
 
-### Three things worth doing
-
-**Sort it.** When the rows are in the order of the key you query by, the min and
-max of every row group say something, and a reader can skip the groups it does
-not need. It is worth bytes too.
-
-```sh
-pqt sort file.parquet --by id --out sorted.parquet
-```
-
-`pqt advise` says when a file is not in order: `not-sorted` means the row
-groups' ranges overlap, so a predicate cannot skip any of them.
-
-**Keep only the columns you read.**
-
-```sh
-pqt to file.parquet --out slim.parquet --format parquet --columns "id,country"
-```
-
-**Watch the metadata.** The footer is what every reader pays before it can read
-anything, and it grows with the number of row groups. `write_bloom_filter`,
-`statistics_truncate_length` and `write_page_index` each cost something — measure
-before turning them on.
-
-### Checking a file
-
-`pqt validate` compares the footer with the file's own bytes: the row
-counts have to add up, the column chunks have to fit inside the file, and they
-must not overlap. It exits with 1 when something is wrong, so it can be used in
-a pipeline.
-
 ## Where it comes from
 
 The questions it answers are the ones that came up while building Sumimi's cold
@@ -273,8 +313,8 @@ The version lives in `Cargo.toml`. To cut a release:
 
 ```sh
 # bump the version, then:
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.8
+git push origin v0.1.8
 ```
 
 GitHub Actions then publishes the crate to crates.io, builds the binaries for
