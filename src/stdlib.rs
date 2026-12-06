@@ -251,6 +251,32 @@ fn register_os(lua: &Lua) -> mlua::Result<()> {
     let os = lua.globals().get::<Table>("os")?;
 
     os.set(
+        "execute",
+        lua.create_function(|lua, command: String| {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&command)
+                .output()
+                .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
+            let mut object = Map::new();
+            object.insert("ok".into(), Json::Bool(output.status.success()));
+            object.insert(
+                "code".into(),
+                Json::from(output.status.code().unwrap_or(-1) as i64),
+            );
+            object.insert(
+                "output".into(),
+                Json::String(String::from_utf8_lossy(&output.stdout).to_string()),
+            );
+            object.insert(
+                "error".into(),
+                Json::String(String::from_utf8_lossy(&output.stderr).to_string()),
+            );
+            from_json(lua, &Json::Object(object))
+        })?,
+    )?;
+
+    os.set(
         "getenv",
         lua.create_function(|_, name: String| Ok(std::env::var(&name).ok()))?,
     )?;

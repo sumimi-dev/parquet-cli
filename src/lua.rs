@@ -170,14 +170,7 @@ fn register(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "sort",
         lua.create_function(
-            |lua,
-             (path, by, out, descending, plan): (
-                String,
-                String,
-                String,
-                Option<bool>,
-                Option<mlua::Table>,
-            )| {
+            |lua, (path, by, out, plan): (String, Vec<String>, String, Option<mlua::Table>)| {
                 let mut settings = Plan::new();
                 if let Some(options) = plan {
                     for pair in options.pairs::<String, mlua::Value>() {
@@ -188,14 +181,16 @@ fn register(lua: &Lua) -> mlua::Result<()> {
                             .map_err(runtime_error)?;
                     }
                 }
-                let bytes = crate::sort::sort_file(
-                    Path::new(&path),
-                    &by,
-                    descending.unwrap_or(false),
-                    Path::new(&out),
-                    &settings,
-                )
-                .map_err(runtime_error)?;
+                let keys: Vec<(String, bool)> = by
+                    .iter()
+                    .map(|key| match key.strip_prefix('-') {
+                        Some(name) => (name.to_string(), true),
+                        None => (key.clone(), false),
+                    })
+                    .collect();
+                let bytes =
+                    crate::sort::sort_file(Path::new(&path), &keys, Path::new(&out), &settings)
+                        .map_err(runtime_error)?;
                 lua.to_value(&serde_json::json!({
                     "file": path,
                     "out": out,

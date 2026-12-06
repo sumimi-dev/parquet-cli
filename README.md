@@ -153,16 +153,23 @@ column: `dictionary.id=off`). And
 **`dictionary_compression_ratio_threshold`** says how much of a column's rows
 may have a different value before the dictionary stops paying for itself — a
 column above it is written without one. DuckDB decides this on its own (and
-deprecated the option that used to say so); here you can say it.
+deprecated the option that used to say so); here you can say it, and **it is on by
+default** (0.5) — a writer that always uses a dictionary makes a column of
+distinct values *bigger*, not smaller.
 
-That one option is worth a lot. On a file of 100,000 rows with four columns,
+That one setting is worth a lot. On a file of 100,000 rows with four columns,
 written by DuckDB with Snappy:
 
 | | bytes |
 |---|---:|
 | DuckDB's file | 1,021,553 |
 | ours, with the file's own settings | 1,322,595 (+29.5%) |
-| **ours, with `dictionary_compression_ratio_threshold=0.5`** | **972,577 (−4.8%)** |
+| **ours, with the per-column decision** | **972,577 (−4.8%)** |
+
+And the two ways to write a file *smaller than DuckDB would*: **sort it** (its
+writer writes in insertion order and does not sort), and **turn the dictionary
+off for the columns whose values do not repeat** — the writer here does that on
+its own now.
 
 A misspelled option is an error (`unknown option: compresion`), and an option
 we do not do yet says so (`field_ids is a DuckDB option we do not do yet`) —
@@ -237,6 +244,8 @@ came out 26.8% bigger.
 
 ```sh
 pqt sort file.parquet --by id --out sorted.parquet
+pqt sort file.parquet --by website_id,created_at --out sorted.parquet
+pqt sort file.parquet --by id,-score --out sorted.parquet   # `-` means downwards
 ```
 
 `pqt advise` says when a file is not in order: `not-sorted` means the row

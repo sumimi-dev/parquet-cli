@@ -81,6 +81,16 @@ pub fn columns_of(path: &std::path::Path, plan: &Plan, rows: i64) -> Result<Vec<
     Ok(columns)
 }
 
+/// The share of rows that may have a different value before a column's
+/// dictionary stops paying for itself.
+///
+/// This is our approximation of what DuckDB's writer decides on its own (it
+/// keeps a dictionary per page and falls back to plain when the dictionary
+/// grows past the data). A column whose values are all different gains
+/// nothing from a dictionary and pays for it twice: once in the dictionary
+/// itself, once in the indices.
+pub const DEFAULT_DICTIONARY_THRESHOLD: f64 = 0.5;
+
 /// The options we know, and whether we can do them yet.
 pub fn known_options() -> Vec<(&'static str, bool)> {
     KNOWN.to_vec()
@@ -165,8 +175,11 @@ impl Plan {
 
     /// Whether the plan needs to know how many distinct values each column
     /// has.
+    ///
+    /// It does whenever the dictionary is not turned off for every column:
+    /// the whole point is to decide per column.
     pub fn needs_distinct(&self) -> bool {
-        self.get("dictionary_compression_ratio_threshold").is_some()
+        self.get("dictionary") != Some("off")
     }
 
     /// Turn the plan into the settings a writer takes.
@@ -308,14 +321,23 @@ impl Plan {
         // Our own: the dictionary only pays when the values repeat. The
         // threshold is the share of rows that may have a different value; a
         // column above it is written without a dictionary.
-        if let Some(threshold) = self.get("dictionary_compression_ratio_threshold") {
-            let threshold = decimal(threshold, "dictionary_compression_ratio_threshold")?;
-            for column in columns {
-                properties = properties.set_column_dictionary_enabled(
-                    ColumnPath::from(column.name.clone()),
-                    dictionary_pays(column, threshold),
-                );
+        //
+        // This is on by default: a writer that always uses a dictionary makes
+        // a column of distinct values bigger, not smaller.
+        let threshold = match self.get("dictionary_compression_ratio_threshold") {
+            Some(value) => decimal(value, "dictionary_compression_ratio_threshold")?,
+            None => DEFAULT_DICTIONARY_THRESHOLD,
+        };
+        for column in columns {
+            if column.distinct.is_none() {
+                // We do not know how many different values it has, so we do
+                // not touch it.
+                continue;
             }
+            properties = properties.set_column_dictionary_enabled(
+                ColumnPath::from(column.name.clone()),
+                dictionary_pays(column, threshold),
+            );
         }
 
         Ok(properties.build())
@@ -326,6 +348,19 @@ impl Plan {
         self.get("compression_level")
             .and_then(|level| level.parse().ok())
     }
+}
+
+/// How many different values each column of a batch has.
+pub fn distinct_of_batch(batch: &arrow_array::RecordBatch) -> Vec<usize> {
+    let mut sets: Vec<std::collections::HashSet<String>> = Vec::new();
+    for column in batch.columns() {
+        let mut set = std::collections::HashSet::new();
+        for row in 0..batch.num_rows() {
+            set.insert(crate::value::cell(column, row).to_string());
+        }
+        sets.push(set);
+    }
+    sets.iter().map(|set| set.len()).collect()
 }
 
 /// Whether a column's dictionary pays for itself.

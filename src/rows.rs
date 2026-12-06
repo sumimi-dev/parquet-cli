@@ -336,7 +336,20 @@ pub fn write_batch(
     batch: arrow_array::RecordBatch,
     plan: &crate::plan::Plan,
 ) -> Result<u64> {
-    let columns = Vec::new();
+    // The plan may want to know how many different values each column has
+    // (that is how it decides whether a dictionary pays).
+    let distinct = crate::plan::distinct_of_batch(&batch);
+    let columns: Vec<crate::plan::Column> = batch
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(index, field)| crate::plan::Column {
+            name: field.name().clone(),
+            distinct: distinct.get(index).map(|count| *count as u64),
+            rows: batch.num_rows() as i64,
+        })
+        .collect();
     let properties = plan.writer_properties(&columns)?;
     let output = File::create(path).with_context(|| format!("create {}", path.display()))?;
     let mut writer = ArrowWriter::try_new(output, batch.schema(), Some(properties))

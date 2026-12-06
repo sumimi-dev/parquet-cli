@@ -117,12 +117,10 @@ enum Command {
     Sort {
         /// The Parquet file.
         file: PathBuf,
-        /// The column to sort by.
-        #[arg(long)]
-        by: String,
-        /// Sort downwards.
-        #[arg(long)]
-        descending: bool,
+        /// The keys to sort by, in order (`a,b,c`); a leading `-` means
+        /// downwards (`a,-b`).
+        #[arg(long, value_delimiter = ',')]
+        by: Vec<String>,
         /// Where to write it.
         #[arg(long)]
         out: PathBuf,
@@ -293,7 +291,6 @@ fn main() -> Result<()> {
         Command::Sort {
             file,
             by,
-            descending,
             out: target,
             settings,
         } => {
@@ -303,7 +300,8 @@ fn main() -> Result<()> {
                     plan.set(&name, &value)?;
                 }
             }
-            let bytes = parquet_cli::sort::sort_file(&file, &by, descending, &target, &plan)?;
+            let keys = parse_keys(&by);
+            let bytes = parquet_cli::sort::sort_file(&file, &keys, &target, &plan)?;
             writeln!(
                 out,
                 "{} -> {} ({} bytes)",
@@ -414,6 +412,19 @@ fn print_bench(out: &mut impl Write, result: &bench::Bench) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The keys to sort by: a leading `-` means downwards.
+fn parse_keys(keys: &[String]) -> Vec<(String, bool)> {
+    keys.iter()
+        .map(|key| {
+            let key = key.trim();
+            match key.strip_prefix('-') {
+                Some(name) => (name.to_string(), true),
+                None => (key.to_string(), false),
+            }
+        })
+        .collect()
 }
 
 /// Print the comparison: the files, then where they disagree.

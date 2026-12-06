@@ -141,7 +141,8 @@ pqt bench events.parquet --with "write_bloom_filter=on"
 其中两个是我们自己的。`dictionary=off` 把字典关掉（也可以只对某一列：`dictionary.id=off`）。
 而 **`dictionary_compression_ratio_threshold`** 说：一列的不同值最多能占行数的多少比例，
 超过它字典就不划算（值不重复 ⇒ 字典白占地方还多一次索引），就不给它上字典。
-DuckDB 现在自己判断这件事（而且把原来那个选项弃用了），这里可以由你说。
+DuckDB 现在自己判断这件事（而且把原来那个选项弃用了），这里可以由你说，
+**而且它默认开着**（0.5）—— 一个不管三七二十一都上字典的 writer，只会让「值各不相同」的那一列**更大**。
 
 这一个选项很值钱。同一个 10 万行 · 4 列、DuckDB 用 Snappy 写的文件：
 
@@ -210,6 +211,8 @@ warning  size-jump            week=2026-06-15/events.parquet: 列「id」的字�
 
 ```sh
 pqt sort file.parquet --by id --out sorted.parquet
+pqt sort file.parquet --by website_id,created_at --out sorted.parquet
+pqt sort file.parquet --by id,-score --out sorted.parquet   # `-` 是降序
 ```
 
 `pqt advise` 会告诉你文件有没有排过：`not-sorted` 就是行组区间互相重叠 ⇒ 谓词跳不过任何一个行组。

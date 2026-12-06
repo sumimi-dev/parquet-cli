@@ -23,13 +23,7 @@ use crate::plan::Plan;
 /// Read a file, sort it by a column, and write it again.
 ///
 /// Returns how many bytes the new file takes.
-pub fn sort_file(
-    path: &Path,
-    by: &str,
-    descending: bool,
-    out: &Path,
-    wanted: &Plan,
-) -> Result<u64> {
+pub fn sort_file(path: &Path, keys: &[(String, bool)], out: &Path, wanted: &Plan) -> Result<u64> {
     // The new file starts from the settings the old one was written with.
     let facts = crate::meta::file_facts(path)?;
     let mut plan = crate::bench::baseline(&facts);
@@ -46,25 +40,41 @@ pub fn sort_file(
     }
     let batch = concat_batches(&schema, &batches)?;
 
-    let key = batch
-        .column_by_name(by)
-        .cloned()
-        .with_context(|| format!("the file has no column named {by}"))?;
-
-    let indices = lexsort_to_indices(
-        &[SortColumn {
-            values: key,
+    // The keys, in order: the first one is the primary key.
+    let mut columns = Vec::new();
+    for (name, descending) in keys {
+        let values = batch
+            .column_by_name(name)
+            .cloned()
+            .with_context(|| format!("the file has no column named {name}"))?;
+        columns.push(SortColumn {
+            values,
             options: Some(SortOptions {
-                descending,
+                descending: *descending,
                 nulls_first: true,
             }),
-        }],
-        None,
-    )
-    .map_err(|error| anyhow::anyhow!("{error}"))?;
+        });
+    }
+    if columns.is_empty() {
+        anyhow::bail!("say what to sort by");
+    }
+
+    let indices = lexsort_to_indices(&columns, None).map_err(|error| anyhow::anyhow!("{error}"))?;
     let sorted = take_record_batch(&batch, &indices).map_err(|error| anyhow::anyhow!("{error}"))?;
 
-    let columns = crate::plan::columns_of(path, &plan, 0)?;
+    // The plan may want to know how many different values each column has.
+    let distinct = crate::plan::distinct_of_batch(&sorted);
+    let columns: Vec<crate::plan::Column> = sorted
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(index, field)| crate::plan::Column {
+            name: field.name().clone(),
+            distinct: distinct.get(index).map(|count| *count as u64),
+            rows: sorted.num_rows() as i64,
+        })
+        .collect();
     let properties = plan.writer_properties(&columns)?;
 
     let output = File::create(out).with_context(|| format!("create {}", out.display()))?;

@@ -606,7 +606,8 @@ fn the_sort_puts_the_rows_in_order() {
     let path = fixture(&directory);
     let out = directory.join("sorted.parquet");
 
-    let bytes = parquet_cli::sort::sort_file(&path, "id", false, &out, &plan::Plan::new())
+    let keys = vec![("id".to_string(), false)];
+    let bytes = parquet_cli::sort::sort_file(&path, &keys, &out, &plan::Plan::new())
         .expect("the sort works");
     assert!(bytes > 0);
 
@@ -732,4 +733,61 @@ fn a_script_can_read_and_write_the_standard_libraries() {
     std::fs::write(&script, source).expect("write the script");
 
     parquet_cli::lua::run_file(&script, &[]).expect("the script runs");
+}
+
+#[test]
+fn the_sort_takes_several_keys() {
+    let directory = temporary_directory("sort-keys");
+    let path = directory.join("shuffled.parquet");
+
+    // Three columns, written in an order the sort has to fix.
+    let schema = Schema::new(vec![
+        Field::new("group", DataType::Int64, false),
+        Field::new("id", DataType::Int64, false),
+        Field::new("name", DataType::Utf8, false),
+    ]);
+    let groups: ArrayRef = Arc::new(Int64Array::from(vec![2i64, 1, 2, 1]));
+    let ids: ArrayRef = Arc::new(Int64Array::from(vec![1i64, 2, 2, 1]));
+    let names: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "c", "d"]));
+    let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![groups, ids, names])
+        .expect("the batch");
+    let file = File::create(&path).expect("create the fixture");
+    let mut writer = ArrowWriter::try_new(file, Arc::new(schema), None).expect("the writer opens");
+    writer.write(&batch).expect("write the batch");
+    writer.close().expect("close the file");
+
+    let out = directory.join("sorted.parquet");
+    let keys = vec![("group".to_string(), false), ("id".to_string(), true)];
+    parquet_cli::sort::sort_file(&path, &keys, &out, &plan::Plan::new()).expect("the sort works");
+
+    let table = rows::head(&out, 4).expect("the rows are readable");
+    // group ascending, id descending inside a group.
+    assert_eq!(table.rows[0][0], serde_json::json!(1));
+    assert_eq!(table.rows[0][1], serde_json::json!(2));
+    assert_eq!(table.rows[1][1], serde_json::json!(1));
+    assert_eq!(table.rows[2][0], serde_json::json!(2));
+    assert_eq!(table.rows[2][1], serde_json::json!(2));
+}
+
+#[test]
+fn a_dictionary_is_left_out_when_the_values_do_not_repeat() {
+    let columns = vec![
+        plan::Column {
+            name: "id".to_string(),
+            distinct: Some(3),
+            rows: 3,
+        },
+        plan::Column {
+            name: "path".to_string(),
+            distinct: Some(1),
+            rows: 3,
+        },
+    ];
+    let properties = plan::Plan::new()
+        .writer_properties(&columns)
+        .expect("the settings");
+    // The column with three different values does not get a dictionary; the one
+    // with a single value does.
+    assert!(!properties.dictionary_enabled(&ColumnPath::from("id".to_string())));
+    assert!(properties.dictionary_enabled(&ColumnPath::from("path".to_string())));
 }
