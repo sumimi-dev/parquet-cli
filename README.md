@@ -102,11 +102,37 @@ the settings you asked for  (ZSTD(ZstdLevel(19)), row-group:1000, dictionary:on,
   difference    -229003 bytes (-22.4%)
 ```
 
-The settings it understands are `zstd:19` (any compression with its level),
-`row-group:1000`, `dictionary:off`, `page-size:65536`, `data-page:v2` and
-`encoding:delta`. `--sweep` tries one setting at a time, starting from the
-file's own, and reports what each weighs. The file being read is never
-touched.
+### The settings, in DuckDB's words
+
+The options are named after DuckDB's `COPY ... TO` options, so that somebody
+who knows DuckDB already knows them:
+
+```sh
+pqt bench events.parquet --with "compression=zstd" --with "compression_level=19"
+pqt bench events.parquet --with "row_group_size=1000"
+pqt bench events.parquet --with "dictionary=off"
+pqt bench events.parquet --with "write_bloom_filter=on"
+```
+
+The short form works too (`zstd:19`, `row-group:1000`, `dictionary:off`).
+`--sweep` tries one setting at a time, starting from the file's own, and
+reports what each weighs. The file being read is never touched.
+
+Two of the options are ours. `dictionary=off` turns the dictionary off (or on
+for one column: `dictionary.id=off`). And
+**`dictionary_compression_ratio_threshold`** says how much of a column's rows
+may have a different value before the dictionary stops paying for itself — a
+column above it is written without one. DuckDB decides this on its own (and
+deprecated the option that used to say so); here you can say it.
+
+That one option is worth a lot. On a file of 100,000 rows with four columns,
+written by DuckDB with Snappy:
+
+| | bytes |
+|---|---:|
+| DuckDB's file | 1,021,553 |
+| ours, with the file's own settings | 1,322,595 (+29.5%) |
+| **ours, with `dictionary_compression_ratio_threshold=0.5`** | **972,577 (−4.8%)** |
 
 ### Advising on a file
 

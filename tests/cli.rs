@@ -10,11 +10,13 @@ use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 
+use parquet::schema::types::ColumnPath;
 use parquet_cli::advise;
 use parquet_cli::bench;
 use parquet_cli::compare;
 use parquet_cli::meta;
 use parquet_cli::output::Format;
+use parquet_cli::plan;
 use parquet_cli::rows;
 
 /// Write a small Parquet file: three rows, four columns, one of them null.
@@ -465,15 +467,16 @@ fn the_bench_writes_the_file_again_and_says_what_it_cost() {
 
 #[test]
 fn the_bench_understands_the_settings() {
-    let settings = bench::parse(&[
-        "zstd:19".to_string(),
-        "row-group:1000".to_string(),
-        "dictionary:off".to_string(),
-    ])
-    .expect("the settings are readable");
-    assert!(settings.row_group.is_some());
-    assert_eq!(settings.dictionary, Some(false));
-    assert!(settings.compression.is_some());
+    let mut plan = plan::Plan::new();
+    for option in ["zstd:19", "row-group:1000", "dictionary:off"] {
+        for (name, value) in plan::parse_option(option).expect("the option is readable") {
+            plan.set(&name, &value).expect("the option is known");
+        }
+    }
+    assert_eq!(plan.get("row_group_size"), Some("1000"));
+    assert_eq!(plan.get("dictionary"), Some("off"));
+    assert_eq!(plan.get("compression"), Some("zstd"));
+    assert_eq!(plan.get("compression_level"), Some("19"));
 }
 
 #[test]
@@ -489,4 +492,54 @@ fn the_command_line_benches_the_file() {
     assert!(output.status.success(), "the command failed");
     let text = String::from_utf8(output.stdout).expect("utf8");
     assert!(text.contains("rewritten"), "the result is printed: {text}");
+}
+
+#[test]
+fn the_plan_speaks_duckdb() {
+    let mut plan = plan::Plan::new();
+    plan.set("compression", "zstd").expect("known");
+    plan.set("compression_level", "19").expect("known");
+    plan.set("row_group_size", "1000").expect("known");
+    plan.set("write_bloom_filter", "on").expect("known");
+
+    assert_eq!(plan.get("compression"), Some("zstd"));
+    assert_eq!(plan.get("row_group_size"), Some("1000"));
+}
+
+#[test]
+fn the_plan_refuses_what_it_does_not_know() {
+    let mut plan = plan::Plan::new();
+    let error = plan
+        .set("compresion", "zstd")
+        .expect_err("a typo is an error");
+    assert!(error.to_string().contains("unknown option"), "{error}");
+
+    let error = plan.set("field_ids", "{}").expect_err("not yet");
+    assert!(error.to_string().contains("not do yet"), "{error}");
+}
+
+#[test]
+fn the_short_form_works_too() {
+    let mut plan = plan::Plan::new();
+    for (name, value) in plan::parse_option("zstd:19").expect("readable") {
+        plan.set(&name, &value).expect("known");
+    }
+    assert_eq!(plan.get("compression"), Some("zstd"));
+    assert_eq!(plan.get("compression_level"), Some("19"));
+}
+
+#[test]
+fn the_dictionary_is_left_out_when_the_values_do_not_repeat() {
+    // A column whose values are all different does not pay for a dictionary.
+    let columns = vec![plan::Column {
+        name: "id".to_string(),
+        distinct: Some(1000),
+        rows: 1000,
+    }];
+    let mut plan = plan::Plan::new();
+    plan.set("dictionary_compression_ratio_threshold", "0.5")
+        .expect("known");
+    let properties = plan.writer_properties(&columns).expect("the settings");
+    let path = ColumnPath::from("id".to_string());
+    assert!(!properties.dictionary_enabled(&path));
 }

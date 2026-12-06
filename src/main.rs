@@ -99,8 +99,10 @@ enum Command {
     Bench {
         /// The Parquet file.
         file: PathBuf,
-        /// A setting to change: `zstd:19`, `row-group:1000`, `dictionary:off`,
-        /// `page-size:65536`, `data-page:v2`, `encoding:delta`.
+        /// A setting to change, in DuckDB's spelling: `compression=zstd`,
+        /// `compression_level=19`, `row_group_size=1000`, `dictionary=off`,
+        /// `write_bloom_filter=on`, `write_page_index=off`. The short form
+        /// works too: `zstd:19`, `row-group:1000`.
         #[arg(long = "with", value_name = "SETTING")]
         settings: Vec<String>,
         /// Try one setting at a time, from the file's own settings.

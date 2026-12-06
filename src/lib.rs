@@ -10,6 +10,7 @@ pub mod bench;
 pub mod compare;
 pub mod meta;
 pub mod output;
+pub mod plan;
 pub mod rows;
 pub mod validate;
 pub mod value;
