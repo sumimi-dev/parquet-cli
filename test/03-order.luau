@@ -4,7 +4,7 @@
 -- **唯一的变量是顺序** —— 行一样，参数一样。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local sorted = f.write("order-sorted.parquet")
 local shuffled = f.write("order-shuffled.parquet", "shuffled")

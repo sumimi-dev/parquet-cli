@@ -38,7 +38,7 @@ local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
 os.mkdir(directory)
 
-local f = loadstring(io.read(here .. "/../test/fixture.luau"))()
+local f = loadstring(io.read(here .. "/../test/fixture.luau"), here .. "/../test/fixture.luau")()
 local count = f.params.rows
 
 -- 三种形状，**每一种只动一个变量**：
@@ -117,4 +117,5 @@ end
 
 print("")
 print("byte-stream-split（浮点列用的）：zstd 底下它是亏的 —— 它把浮点的字节拆成流，")
-print("而那正是 zstd 喜欢跨着值做的事；DuckDB 的 v2 默认用它，它那份 v2 因此比 v1 还大。")
+print("而那正是 zstd 喜欢跨着值做的事；在一个测试文件上打开它，那份文件大了 39%。")
+print("（DuckDB 的 v2 默认用它：浮点列有数据时，那让它那份 v2 比 v1 还大 10%。）")

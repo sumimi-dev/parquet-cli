@@ -7,9 +7,21 @@
 
 -- 参数与助手在脚本旁边，**写出来的文件在临时目录里**（别把仓弄脏）。
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
--- 参数在哪：脚本旁边，或者上一层（lab/ 里的脚本从 test/ 借这个 fixture 时）。
+-- **我住在哪**：调用方把路径作为 chunk 名传进来（loadstring 的第二个参数）
+-- ⇒ 参数就在我旁边。没有的话就用运行脚本的目录。
+local source = debug.getinfo and debug.getinfo(1, "S") and debug.getinfo(1, "S").source or ""
+local mine = string.match(source, "^@(.*)$") or ""
+local home = string.match(mine, "^(.*)/[^/]*$") or here
+
+-- 参数在哪：我旁边，或者往上找 test/params.json
+-- （lab/ 里的脚本、仓库外的脚本，都从这里借这个 fixture ⇒ 得自己找得到）。
 local function params_path()
-	local candidates = { here .. "/params.json", here .. "/../test/params.json" }
+	local candidates = { home .. "/params.json", here .. "/params.json" }
+	local up = here
+	for _ = 1, 4 do
+		up = up .. "/.."
+		table.insert(candidates, up .. "/test/params.json")
+	end
 	for _, candidate in ipairs(candidates) do
 		if io.exists(candidate) then
 			return candidate

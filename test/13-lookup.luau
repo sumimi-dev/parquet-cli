@@ -3,7 +3,7 @@
 -- 排过序 ⇒ 行组的区间互不相干 ⇒ 读者只碰一个行组；打乱了 ⇒ 每个行组都可能命中。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local condition = { column = "id", op = ">", value = f.params.rows - 1000 }
 

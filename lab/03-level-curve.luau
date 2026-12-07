@@ -37,7 +37,7 @@ local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
 os.mkdir(directory)
 
-local f = loadstring(io.read(here .. "/../test/fixture.luau"))()
+local f = loadstring(io.read(here .. "/../test/fixture.luau"), here .. "/../test/fixture.luau")()
 local rows = f.rows("sorted")
 
 local csv_path = directory .. "/rows.csv"

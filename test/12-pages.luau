@@ -3,7 +3,7 @@
 -- 这一格以前要在外面做（解 thrift 的页头 + 外部 zstd）⇒ 现在工具自己会。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local written = f.write("pages.parquet", "sorted", { compression = "zstd" })
 local path = written.out

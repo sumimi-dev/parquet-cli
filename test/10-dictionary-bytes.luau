@@ -7,7 +7,7 @@
 -- 只动一个变量：字典开不开。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 -- 造一批行：一列 16 字节的值，一半各不相同（另一半是同一个值）
 local rows = {}

@@ -4,7 +4,7 @@
 -- 这一格来自冷层：多一列 ⇒ 那一列的值被静默丢掉（第一个片的 schema 说了算）。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local two = f.write("shard-two.parquet")
 local rows = f.rows()

@@ -235,8 +235,11 @@ Three knobs do the work on the size, and each one is a trade:
 
 Two things measured along the way: **byte-stream-split is a loss under zstd**
 (it splits the bytes of a float into streams, which is exactly what zstd
-likes to do across values) — DuckDB applies it by default in v2, and its v2
-file is *bigger* than its v1 file for that reason; we do not use it at all.
+likes to do across values): turning it on made one test file 39% bigger.
+DuckDB applies it by default in v2 — on data with a real float column that
+made its v2 file 10% *bigger* than its v1 (1,915,298 → 2,107,554 bytes);
+where the float columns are empty it costs nothing and the delta encoding on
+the integer columns wins instead. We do not use it at all.
 And **the two writers do not compress alike at the same level**: at level 1
 ours compresses harder than DuckDB's, and at level 19 they meet — so compare
 at the level you mean, not at the name of it.

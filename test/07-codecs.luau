@@ -4,7 +4,7 @@
 -- 时间的断言留得很松（机器会抖），**大小**才是硬的那一头。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local rows = f.rows()
 local codecs = {

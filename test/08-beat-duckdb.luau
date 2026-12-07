@@ -10,7 +10,7 @@
 -- 要本机有 `dudb`（没有就跳过这一格）。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 -- 我们：排过序，zstd:1，行组大小用统一的那一份
 local rows = f.params.rows

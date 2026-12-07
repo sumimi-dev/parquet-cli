@@ -35,7 +35,7 @@ local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
 os.mkdir(directory)
 
-local f = loadstring(io.read(here .. "/../test/fixture.luau"))()
+local f = loadstring(io.read(here .. "/../test/fixture.luau"), here .. "/../test/fixture.luau")()
 local condition = { column = "id", op = ">", value = f.params.rows - 1000 }
 
 --- 一个文件，点查要读多少字节。

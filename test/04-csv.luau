@@ -3,7 +3,7 @@
 -- **唯一的变量是路径**：同一批行，先写成 CSV，读回来，用 Lua 过滤，再写成 parquet。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 -- 先写成 CSV
 local rows = f.rows()

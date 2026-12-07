@@ -4,7 +4,7 @@
 -- 与任何一个引擎实际读了多少是两个数。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local written = f.write("prune.parquet")
 local groups = written.rows and 0 or 0

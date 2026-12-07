@@ -7,7 +7,7 @@
 -- **「如果我们自己写一个 writer，把字符串这样存，能省多少」**。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 -- 一列像 URL 的字符串：有些重复，有些各不相同
 local values = {}

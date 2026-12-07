@@ -4,7 +4,7 @@
 -- ⇒ 我们要说清楚是哪一列配不上。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 -- byte-stream-split 只对浮点列适用 ⇒ 用在字符串列上该报错
 local ok, message = pcall(pqt.write, dir .. "/bad-encoding.parquet", f.rows(), {

@@ -4,7 +4,7 @@
 -- 基线是同一份文件 ⇒ 每一次只动一个设置 ⇒ 那些数可以横向比。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local written = f.write("bench.parquet")
 

@@ -3,7 +3,7 @@
 -- 别的脚本只动一个变量；要改基线，改 params.json。
 
 local dir = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local f = loadstring(io.read(dir .. "/fixture.luau"))()
+local f = loadstring(io.read(dir .. "/fixture.luau"), dir .. "/fixture.luau")()
 
 local written = f.write("baseline.parquet")
 local facts = pqt.info(written.out)
