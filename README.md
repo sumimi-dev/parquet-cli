@@ -183,10 +183,39 @@ rows · 30 columns · row groups of 120,505 rows):
 | ours, v2, level 19 | 58,015,865 | −10.4% |
 | **ours, v2, level 19, one page per row group** | **55,679,782** | **−14.0%** |
 
-The last row is 2.4% smaller than DuckDB's own best (its v2 at level 19).
-The values are the same: the rows, the sums, the hashes of every column.
+The last row looks 2.4% smaller than DuckDB's own best (its v2 at level 19) —
+but **that comparison is not fair, and the reason matters**: DuckDB writes
+**bloom filters by default** (its own source says `enable_bloom_filters =
+true`), and we do not. On the same file those filters are 1.8 MB.
 
-Three knobs do the work, and each one is a trade:
+Compare the same features and the picture changes:
+
+| | DuckDB | ours |
+|---|---:|---:|
+| no bloom filter | 55,245,506 | 55,679,782 (+0.8%) |
+| with bloom filter | 57,062,116 | 60,547,232 (+6.1%) |
+
+⇒ **on the same feature set we are 0.8% bigger, not smaller.** Where that
+0.8% sits, column by column:
+
+* we win on `event_id` (−1,708,013 bytes): Arrow's v2 writer gives byte arrays
+  DELTA_BYTE_ARRAY by default, DuckDB writes PLAIN;
+* we lose the footer (+31,859), the page index (+122,499 — we write one,
+  DuckDB writes none), the string columns (+5–15% each) and about twenty
+  nearly-empty columns (+723 to +1,320 each).
+
+Three places where we could still be smaller, each measured:
+
+1. **Bloom filters**: ours are 11.8 MB (1,475 of them — one per column per row
+   group); DuckDB's are 1.8 MB (598). A single filter is the *same size* on
+   both sides (32,785 bytes) — the difference is how many are written: DuckDB
+   abandons the filter once a column has more distinct values than a fifth of
+   the row group. We have no such rule yet; `bloom_filter_max_ndv` shrinks the
+   filters (11.8 MB → 4.9 MB) but still writes them all.
+2. **The string columns**: 5–15% each.
+3. **The footer**: 27 KB.
+
+Three knobs do the work on the size, and each one is a trade:
 
 1. **The encoding** (`parquet_version=v2` + `encoding.<column>=delta`): on
    values with locality — a sorted id, a monotonic timestamp — this is not a
@@ -205,10 +234,10 @@ Three knobs do the work, and each one is a trade:
 Two things measured along the way: **byte-stream-split is a loss under zstd**
 (it splits the bytes of a float into streams, which is exactly what zstd
 likes to do across values) — DuckDB applies it by default in v2, and its v2
-file is *bigger* than its v1 file for that reason. And **the two writers do not
-compress alike at the same level**: at level 1 ours compresses harder than
-DuckDB's, and at level 19 they meet — so compare at the level you mean, not at
-the name of it.
+file is *bigger* than its v1 file for that reason; we do not use it at all.
+And **the two writers do not compress alike at the same level**: at level 1
+ours compresses harder than DuckDB's, and at level 19 they meet — so compare
+at the level you mean, not at the name of it.
 
 A misspelled option is an error (`unknown option: compresion`), and an option
 we do not do yet says so (`field_ids is a DuckDB option we do not do yet`) —

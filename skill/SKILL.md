@@ -72,6 +72,12 @@ pqt compare shards/                  # 几个文件之间哪里不一致
 **文件小到几 KB 时，元数据就是全部**：那时候页脚与页索引的差别比数据的差别更显眼
 （20 万行两个整数列：我们 2,824 字节对 DuckDB 的 718 —— 差的 2,100 字节全在元数据上）。
 
+**「比 DuckDB 小」这件事的真话**（真数据：290 万行 30 列）：
+按同样的功能集比，**我们大 0.8%**（不写 bloom filter：55,679,782 对 55,245,506）。
+看着小 2.4% 是因为 DuckDB 默认写 bloom filter（1.8 MB）而我们不写。
+**要更小，三处可做**：① 照 DuckDB 的规矩跳过那些不该写 filter 的列（值 6.98 MB 那一格）
+② 字符串列（每列 5–15%）③ 页脚（27 KB）。
+
 **名字写错会报错**（`unknown option: compresion`），**还没做的选项会明说**
 （`field_ids is a DuckDB option we do not do yet`）—— 不会静默无效。
 
@@ -188,6 +194,14 @@ CI 也会跑它（`cargo run --release -- test test/`）。
 - **`pqt sort` 在内存里排** ⇒ 大文件要小心。
 - **比 writer 必须对齐行组大小**（不对齐 ⇒ 字典页重复的次数不同 ⇒ 出现假的「差 35%」）。
   DuckDB 的 `COPY ... TO` 有 `ROW_GROUP_SIZE`，给它同一个数。
+- **比大小还要对齐功能集**：**DuckDB 默认写 bloom filter**（源码里 `enable_bloom_filters = true`，
+  `write_bloom_filter=false` 才关），而我们默认不写 ⇒ 拿两边的默认比，是我们小 2.4%；
+  按同样的功能集比，**我们大 0.8%**（真数据：55,679,782 对 55,245,506 字节）。
+  **页索引**也一样：我们写，MouseDB 一个都不写。
+- **DuckDB 放弃 bloom filter 的规矩**（源码注释）：**一列的不同值超过行组大小的五分之一，
+  就放弃 bloom filter 与字典**。单个 filter 两边一样大（32,785 字节），
+  差的是写多少个（我们 1,475 个共 11.8 MB，它 598 个共 1.8 MB）——
+  ⇒ 这一条是我们还欠的（`bloom_filter_max_ndv` 能缩小 filter，但不跳过）。
 - **两个 writer 在同一个压缩级别上压得不一样**：级别 1 时我们压得更狠，级别 19 时才拉平
   ⇒ **按你真正用的级别比，不是按级别这个名字比**。
 - **Arrow 的扩展类型（`arrow.uuid`）会丢**：arrow-rs 60 不认识它，读进来是 `fixed_size_binary[16]`
