@@ -1,9 +1,10 @@
 import os
 import subprocess
+import sys
 
 DUCKDB = "/tmp/duckdb"
 PQT = os.path.expanduser("~/.x-repo/github.com/sumimi-dev/parquet-cli/target/release/pqt")
-SRC = "/tmp/zstd-umami.parquet"
+SRC = sys.argv[1] if len(sys.argv) > 1 else "/tmp/zstd-umami.parquet"
 RG = 120505
 
 

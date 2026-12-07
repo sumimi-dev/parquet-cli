@@ -8,7 +8,7 @@ os.makedirs(DIR, exist_ok=True)
 DUCKDB = "/tmp/duckdb"
 PQT = os.path.expanduser("~/.x-repo/github.com/sumimi-dev/parquet-cli/target/release/pqt")
 
-N = 200_000
+N = int(sys.argv[1]) if len(sys.argv) > 1 else 200_000
 random.seed(7)
 
 

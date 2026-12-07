@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 
 DIR = "/tmp/shapes"
 DUCKDB = "/tmp/duckdb"
@@ -23,7 +24,7 @@ def ours_size(src, out, level):
 
 
 if __name__ == "__main__":
-    for shape in ["events", "random", "sorted"]:
+    for shape in (sys.argv[1:] or ["events", "random", "sorted"]):
         csv = f"{DIR}/{shape}.csv"
         duck = f"{DIR}/{shape}-duckdb.parquet"
         subprocess.run([DUCKDB, "-no-agent", "-c",
