@@ -9,8 +9,14 @@
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 -- **我住在哪**：调用方把路径作为 chunk 名传进来（loadstring 的第二个参数）
 -- ⇒ 参数就在我旁边。没有的话就用运行脚本的目录。
-local source = debug.getinfo and debug.getinfo(1, "S") and debug.getinfo(1, "S").source or ""
-local mine = string.match(source, "^@(.*)$") or ""
+--
+-- 注意 `debug.getinfo(1, ...)` 在 chunk 里给的是**调用者** ⇒ 得在一个函数里问，
+-- 那个函数的 source 才是这个 chunk 的。
+local function chunk_source()
+	local info = debug.getinfo and debug.getinfo(1, "S")
+	return info and info.source or ""
+end
+local mine = string.match(chunk_source(), "^@(.*)$") or ""
 local home = string.match(mine, "^(.*)/[^/]*$") or here
 
 -- 参数在哪：我旁边，或者往上找 test/params.json

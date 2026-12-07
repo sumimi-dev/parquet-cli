@@ -253,6 +253,7 @@ fn register_os(lua: &Lua) -> mlua::Result<()> {
     os.set(
         "execute",
         lua.create_function(|lua, command: String| {
+            let start = std::time::Instant::now();
             let output = std::process::Command::new("sh")
                 .arg("-c")
                 .arg(&command)
@@ -260,6 +261,12 @@ fn register_os(lua: &Lua) -> mlua::Result<()> {
                 .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
             let mut object = Map::new();
             object.insert("ok".into(), Json::Bool(output.status.success()));
+            // How long it took, on the wall clock — `os.clock` is this
+            // process's own CPU time, which says nothing about a child.
+            object.insert(
+                "seconds".into(),
+                Json::from(start.elapsed().as_secs_f64()),
+            );
             object.insert(
                 "code".into(),
                 Json::from(output.status.code().unwrap_or(-1) as i64),
