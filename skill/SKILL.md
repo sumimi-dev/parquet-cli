@@ -172,6 +172,11 @@ pqt.write("out.parquet", { { id = 1, country = "US" } }, { compression = "zstd" 
 cargo run --release -- test test/
 ```
 
+**`lab/` 是实验台里的实验**（量一格，打印一行数，不断言）：`lab/01-metadata-cost.luau`
+（元数据的账）· `lab/02-column-diff.luau`（逐列对账）· `lab/03-level-curve.luau`（压缩级别的曲线）·
+`lab/04-shapes.luau`（形状与编码）。`lab/README.md` 记着每一格是什么、原来在外面怎么做、
+现在怎么在 pqt 里做。
+
 **一套参数，一套行，每个脚本只动一个变量** —— 这是这一套测试的纪律：
 
 - `test/params.json` 是**统一参数的唯一出处**（行数 · 行组大小 · 压缩器与级别 · 形状）；

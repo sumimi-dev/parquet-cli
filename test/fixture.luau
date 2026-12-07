@@ -7,7 +7,18 @@
 
 -- 参数与助手在脚本旁边，**写出来的文件在临时目录里**（别把仓弄脏）。
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
-local params = json.decode(io.read(here .. "/params.json"))
+-- 参数在哪：脚本旁边，或者上一层（lab/ 里的脚本从 test/ 借这个 fixture 时）。
+local function params_path()
+	local candidates = { here .. "/params.json", here .. "/../test/params.json" }
+	for _, candidate in ipairs(candidates) do
+		if io.exists(candidate) then
+			return candidate
+		end
+	end
+	return candidates[1]
+end
+
+local params = json.decode(io.read(params_path()))
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-test"
 os.mkdir(directory)
 

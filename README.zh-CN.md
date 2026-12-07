@@ -363,6 +363,14 @@ OK  基线 57621 字节
 [`metadata-cost.luau`](script/metadata-cost.luau)（元数据的账）·
 [`shard-check.luau`](script/shard-check.luau)（一批片之间对一遍）。
 
+**[`lab/`](lab) 是实验台里的实验** —— 量一格，打印一行数，不断言：
+[`01-metadata-cost.luau`](lab/01-metadata-cost.luau)（元数据的账：数据页 · 字典页 · 页索引 ·
+bloom filter · 页脚）·
+[`02-column-diff.luau`](lab/02-column-diff.luau)（逐列对账：我们与 DuckDB 各写一份）·
+[`03-level-curve.luau`](lab/03-level-curve.luau)（压缩级别的曲线）·
+[`04-shapes.luau`](lab/04-shapes.luau)（形状与编码）。
+[`lab/README.md`](lab/README.md) 记着每一格是什么、原来在外面怎么做、现在怎么在 pqt 里做。
+
 [`skill/SKILL.md`](skill/SKILL.md) 是那份 skill：agent 该怎么驱动这个工具，写在里面。
 
 ## 它的来处

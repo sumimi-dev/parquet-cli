@@ -419,6 +419,17 @@ the columns you read) ·
 [`metadata-cost.luau`](script/metadata-cost.luau) (what the metadata costs) ·
 [`shard-check.luau`](script/shard-check.luau) (where a set of shards disagrees).
 
+**[`lab/`](lab) is the lab's experiments** — they measure one thing and print a
+line, they assert nothing:
+[`01-metadata-cost.luau`](lab/01-metadata-cost.luau) (where the money goes: data
+pages · dictionary pages · the page index · bloom filters · the footer) ·
+[`02-column-diff.luau`](lab/02-column-diff.luau) (column by column, ours
+against DuckDB) ·
+[`03-level-curve.luau`](lab/03-level-curve.luau) (the compression-level curve) ·
+[`04-shapes.luau`](lab/04-shapes.luau) (shapes and encodings).
+[`lab/README.md`](lab/README.md) says what each one is, how it was done outside
+the tool, and how it is done inside it now.
+
 [`skill/SKILL.md`](skill/SKILL.md) is the skill: it is how an agent is meant to
 drive this.
 

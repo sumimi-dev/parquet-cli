@@ -6,9 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::data_type::AsBytes;
-use parquet::file::metadata::ParquetMetaData;
+use parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use parquet::file::statistics::Statistics;
 use serde_json::{json, Map, Value};
 
@@ -17,7 +17,11 @@ use crate::value::{data_type_name, field_json};
 /// Open a Parquet file and read its footer.
 pub fn open(path: &Path) -> Result<Arc<ParquetMetaData>> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+    // The page index is what says how many pages a column has, and how big it
+    // is; without it those numbers are zero.
+    let options = ArrowReaderOptions::default()
+        .with_page_index_policy(PageIndexPolicy::Optional);
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(file, options)
         .with_context(|| format!("read the footer of {}", path.display()))?;
     Ok(builder.metadata().clone())
 }
@@ -46,6 +50,16 @@ pub struct FileFacts {
     pub metadata_bytes: i64,
     /// The bytes each row group takes.
     pub row_group_bytes: Vec<i64>,
+    /// The bytes the dictionary pages take.
+    pub dictionary_bytes: i64,
+    /// The bytes the data pages take (the chunks without the dictionaries).
+    pub data_bytes: i64,
+    /// The bytes the page index takes (the column index and the offset index).
+    pub page_index_bytes: i64,
+    /// The bytes the bloom filters take.
+    pub bloom_filter_bytes: i64,
+    /// How many data pages the file has (when the page index says).
+    pub page_count: usize,
     /// What one lookup reads, typically: the footer plus one row group.
     pub lookup_reads_typical: i64,
     /// What one lookup reads at worst: the footer plus the largest row group.
@@ -89,6 +103,14 @@ pub struct ColumnFacts {
     pub max: Option<Value>,
     /// How many bytes the column takes in the file.
     pub compressed_size: i64,
+    /// The bytes its dictionary pages take.
+    pub dictionary_bytes: i64,
+    /// The bytes its data pages take (the chunk without the dictionary).
+    pub data_bytes: i64,
+    /// The bytes its bloom filter takes.
+    pub bloom_filter_bytes: i64,
+    /// How many data pages it has (when the page index says).
+    pub page_count: usize,
     /// How many bytes the values take before compression.
     pub uncompressed_size: i64,
     /// The distinct values, when the file was read to count them.
@@ -110,6 +132,33 @@ pub struct GroupStat {
     pub max: Option<Value>,
 }
 
+/// The bytes one column chunk is made of: its dictionary page, its data
+/// pages, its bloom filter and its page index.
+fn chunk_parts(chunk: &parquet::file::metadata::ColumnChunkMetaData) -> (i64, i64, i64, i64) {
+    let dictionary = match (chunk.dictionary_page_offset(), chunk.data_page_offset()) {
+        (Some(dictionary), data) if dictionary < data => data - dictionary,
+        _ => 0,
+    };
+    let data = chunk.compressed_size() - dictionary;
+    let bloom = chunk.bloom_filter_length().unwrap_or(0) as i64;
+    let index = chunk.column_index_length().unwrap_or(0) as i64
+        + chunk.offset_index_length().unwrap_or(0) as i64;
+    (dictionary, data, bloom, index)
+}
+
+/// How many data pages a column chunk has, when the file's page index says.
+fn chunk_pages(
+    metadata: &ParquetMetaData,
+    group: usize,
+    position: usize,
+) -> usize {
+    metadata
+        .page_index_for_row_group(group)
+        .offset_index(position)
+        .map(|index| index.page_locations().len())
+        .unwrap_or(0)
+}
+
 /// File-level facts: size, rows, row groups, who wrote it.
 pub fn facts(path: &Path) -> Result<Value> {
     let file = file_facts(path)?;
@@ -129,6 +178,11 @@ pub fn facts(path: &Path) -> Result<Value> {
         "column_bytes": file.column_bytes,
         "footer_bytes": file.footer_bytes,
         "metadata_bytes": file.metadata_bytes,
+        "data_bytes": file.data_bytes,
+        "dictionary_bytes": file.dictionary_bytes,
+        "page_index_bytes": file.page_index_bytes,
+        "bloom_filter_bytes": file.bloom_filter_bytes,
+        "page_count": file.page_count,
         "row_group_bytes": file.row_group_bytes,
         "lookup_reads_typical": file.lookup_reads_typical,
         "lookup_reads_worst": file.lookup_reads_worst,
@@ -163,12 +217,23 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
     let mut encodings = BTreeSet::new();
     let mut column_bytes = 0i64;
     let mut row_group_bytes = Vec::new();
-    for group in metadata.row_groups() {
+    let mut dictionary_bytes = 0i64;
+    let mut data_bytes = 0i64;
+    let mut page_index_bytes = 0i64;
+    let mut bloom_filter_bytes = 0i64;
+    let mut page_count = 0usize;
+    for (group_index, group) in metadata.row_groups().iter().enumerate() {
         let mut group_bytes = 0i64;
-        for chunk in group.columns() {
+        for (position, chunk) in group.columns().iter().enumerate() {
             compressions.insert(format!("{}", chunk.compression_codec()));
             encodings.extend(chunk.encodings().map(|encoding| format!("{encoding}")));
             group_bytes += chunk.compressed_size();
+            let (dictionary, data, bloom, index) = chunk_parts(chunk);
+            dictionary_bytes += dictionary;
+            data_bytes += data;
+            bloom_filter_bytes += bloom;
+            page_index_bytes += index;
+            page_count += chunk_pages(&metadata, group_index, position);
         }
         column_bytes += group_bytes;
         row_group_bytes.push(group_bytes);
@@ -213,6 +278,11 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
         footer_bytes,
         metadata_bytes,
         row_group_bytes,
+        dictionary_bytes,
+        data_bytes,
+        page_index_bytes,
+        bloom_filter_bytes,
+        page_count,
         lookup_reads_typical: footer_bytes + typical_group,
         lookup_reads_worst: footer_bytes + largest_group,
         created_by: file.created_by().map(|text| text.to_string()),
@@ -320,6 +390,10 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
                 max: None,
                 compressed_size: 0,
                 uncompressed_size: 0,
+                dictionary_bytes: 0,
+                data_bytes: 0,
+                bloom_filter_bytes: 0,
+                page_count: 0,
                 row_groups: Vec::new(),
             });
             stats
@@ -328,6 +402,11 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
             stats.num_values += chunk.num_values();
             stats.compressed_size += chunk.compressed_size();
             stats.uncompressed_size += chunk.uncompressed_size();
+            let (dictionary, data, bloom, _) = chunk_parts(chunk);
+            stats.dictionary_bytes += dictionary;
+            stats.data_bytes += data;
+            stats.bloom_filter_bytes += bloom;
+            stats.page_count += chunk_pages(&metadata, group_index, position);
             let mut group_min = Value::Null;
             let mut group_max = Value::Null;
             if let Some(statistics) = chunk.statistics() {
@@ -388,6 +467,10 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
             max: stats.max.clone(),
             compressed_size: stats.compressed_size,
             uncompressed_size: stats.uncompressed_size,
+            dictionary_bytes: stats.dictionary_bytes,
+            data_bytes: stats.data_bytes,
+            bloom_filter_bytes: stats.bloom_filter_bytes,
+            page_count: stats.page_count,
             distinct_count: distinct_counts
                 .as_ref()
                 .and_then(|sets| sets.get(*position))
@@ -438,6 +521,10 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         // The same number, under the name a script would reach for.
         object.insert("bytes".into(), json!(column.compressed_size));
         object.insert("uncompressed_size".into(), json!(column.uncompressed_size));
+        object.insert("dictionary_bytes".into(), json!(column.dictionary_bytes));
+        object.insert("data_bytes".into(), json!(column.data_bytes));
+        object.insert("bloom_filter_bytes".into(), json!(column.bloom_filter_bytes));
+        object.insert("page_count".into(), json!(column.page_count));
         object.insert(
             "share".into(),
             json!(if file.size_bytes > 0 {
@@ -487,6 +574,11 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         "column_bytes": file.column_bytes,
         "footer_bytes": file.footer_bytes,
         "metadata_bytes": file.metadata_bytes,
+        "data_bytes": file.data_bytes,
+        "dictionary_bytes": file.dictionary_bytes,
+        "page_index_bytes": file.page_index_bytes,
+        "bloom_filter_bytes": file.bloom_filter_bytes,
+        "page_count": file.page_count,
         "row_group_bytes": file.row_group_bytes,
         "lookup_reads_typical": file.lookup_reads_typical,
         "lookup_reads_worst": file.lookup_reads_worst,
@@ -560,6 +652,10 @@ struct ColumnStats {
     max: Option<Value>,
     compressed_size: i64,
     uncompressed_size: i64,
+    dictionary_bytes: i64,
+    data_bytes: i64,
+    bloom_filter_bytes: i64,
+    page_count: usize,
     row_groups: Vec<GroupStat>,
 }
 
