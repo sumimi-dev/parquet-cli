@@ -27,11 +27,14 @@ pqt compare shards/                  # 几个文件之间哪里不一致
 **每条命令都有 `--json`**（给程序读一个对象）；默认给人看的是表。
 **`pqt bench`** 是那一支：把文件再写一遍，报它多重。
 
-## 二 · 用 pqt 加速 Parquet 的实验（十件事）
+## 二 · 用 pqt 加速 Parquet 的实验
+
+**这一节只是摘要** —— 下面每条给一个能直接抄的最小例子；
+**细节与可跑的完整版在 `lab/`**（那一处在长，条目会一直加）。
+`lab/README.md` 是它的索引。
 
 **pqt 是 Parquet 的原语 + 一套 Lua**：量一件事要写的代码，从「读文件、切字节、猜格式」
-变成「调一个函数、比两个数」。下面十件事是实验里最常做的那些，
-**每件给一个能直接抄的例子**；**细节与可跑的完整版在 `lab/`**（`lab/README.md` 是索引）。
+变成「调一个函数、比两个数」。
 
 **1 · 钱花在哪（不用切字节）** —— `pqt info` 报得出文件的几处：
 
@@ -123,6 +126,18 @@ print(facts.footer_bytes + facts.page_index_bytes + facts.bloom_filter_bytes)
 ```
 
 ⇒ `lab/01-metadata-cost.luau`
+
+**11 · 看一页的字节** —— 页的偏移、压缩前后的大小、头几��字节的十六进制：
+
+```lua
+for _, page in ipairs(pqt.page("file.parquet", "id", 12).pages) do
+  print(page.offset, page.compressed_bytes, page.uncompressed_bytes, page.compressed_head)
+end
+```
+
+（工具自己解 thrift 的页头、自己解 zstd ⇒ **没有页索引的文件也读得出每一页**。）
+
+⇒ `lab/06-page-bytes.luau`
 
 **做实验的三条纪律**（每一格都适用）：
 **行组大小对齐**（否则量到的是行组数，不是 writer）· **功能集对齐**

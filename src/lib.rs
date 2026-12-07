@@ -12,6 +12,7 @@ pub mod fsst;
 pub mod lua;
 pub mod meta;
 pub mod output;
+pub mod pages;
 pub mod plan;
 pub mod prune;
 pub mod rows;

@@ -43,6 +43,7 @@ pqt to events.parquet --out events.csv --format csv
 pqt head events.parquet -n 5     # the first rows
 pqt cat a.parquet b.parquet      # the rows of several files
 pqt validate events.parquet      # is the file sound?
+pqt page events.parquet --column id  # every page: where, how big, the first bytes
 ```
 
 ### The JSON form

@@ -345,6 +345,23 @@ fn register(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // The pages of a file: where they are, how big, and the head of their bytes.
+    api.set(
+        "page",
+        lua.create_function(
+            |lua, (path, column, bytes): (String, Option<String>, Option<usize>)| {
+                let pages =
+                    crate::pages::pages(Path::new(&path), column.as_deref(), bytes.unwrap_or(16))
+                        .map_err(runtime_error)?;
+                let value = serde_json::json!({
+                    "file": path,
+                    "pages": pages.iter().map(|page| page.to_json()).collect::<Vec<_>>(),
+                });
+                lua.to_value(&value)
+            },
+        )?,
+    )?;
+
     api.set(
         "options",
         lua.create_function(|lua, ()| {

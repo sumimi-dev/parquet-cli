@@ -12,6 +12,7 @@ use parquet_cli::bench;
 use parquet_cli::compare;
 use parquet_cli::meta;
 use parquet_cli::output::{write_aligned, write_table, Format, Table};
+use parquet_cli::pages;
 use parquet_cli::rows::{self, ConvertFormat};
 
 #[derive(Parser, Debug)]
@@ -147,6 +148,18 @@ enum Command {
             allow_hyphen_values = true
         )]
         args: Vec<String>,
+    },
+
+    /// The pages of a file: where they are, how big they are, what is in them.
+    Page {
+        /// The Parquet file.
+        file: PathBuf,
+        /// Only this column.
+        #[arg(long)]
+        column: Option<String>,
+        /// How many bytes of each page's head to show.
+        #[arg(long, default_value_t = 16)]
+        bytes: usize,
     },
 
     /// Compare several files with each other.
@@ -323,6 +336,57 @@ fn main() -> Result<()> {
         Command::Script { script, args } => {
             parquet_cli::lua::run_file(&script, &args)?;
         }
+        Command::Page {
+            file,
+            column,
+            bytes,
+        } => {
+            let pages = pages::pages(&file, column.as_deref(), bytes)?;
+            if cli.json {
+                let value = serde_json::json!({
+                    "file": file,
+                    "pages": pages.iter().map(|page| page.to_json()).collect::<Vec<_>>(),
+                });
+                writeln!(out, "{}", serde_json::to_string_pretty(&value)?)?;
+            } else {
+                let mut table = Table::new(vec![
+                    "row group".into(),
+                    "column".into(),
+                    "page".into(),
+                    "kind".into(),
+                    "offset".into(),
+                    "compressed".into(),
+                    "uncompressed".into(),
+                    "values".into(),
+                    "encoding".into(),
+                    "compressed head".into(),
+                    "plain head".into(),
+                ]);
+                for page in &pages {
+                    table.push(vec![
+                        Value::from(page.row_group),
+                        Value::String(page.column.clone()),
+                        Value::from(page.index),
+                        Value::String(page.kind_name().to_string()),
+                        Value::from(page.offset),
+                        Value::from(page.compressed_bytes),
+                        Value::from(page.uncompressed_bytes),
+                        match page.values {
+                            Some(values) => Value::from(values),
+                            None => Value::Null,
+                        },
+                        match &page.encoding {
+                            Some(encoding) => Value::String(encoding.clone()),
+                            None => Value::Null,
+                        },
+                        Value::String(pages::hex(&page.compressed_head)),
+                        Value::String(pages::hex(&page.plain_head)),
+                    ]);
+                }
+                write_aligned(&mut out, &table)?;
+            }
+        }
+
         Command::Compare { files } => {
             let comparison = compare::compare(&files)?;
             if cli.json {

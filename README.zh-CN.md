@@ -39,6 +39,7 @@ pqt to events.parquet --out events.csv --format csv
 pqt head events.parquet -n 5     # 前几行
 pqt cat a.parquet b.parquet      # 几个文件的全部行
 pqt validate events.parquet      # 这个文件本身对不对
+pqt page events.parquet --column id  # 每一页：偏移 · 压缩前后的大小 · 头几个字节
 ```
 
 ### JSON 的形态
