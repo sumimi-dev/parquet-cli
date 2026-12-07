@@ -7,12 +7,16 @@
 这个问题是主人问的：「lab 里的 Luau 怎么感觉 Python 更简单？**我们是效率更高，还是更简洁？**」
 ⇒ 这一格就是那个问题的答案，而且它是量出来的，不是感觉。
 
-**结论（量过的 · 两边跑同一批数据）**：**简洁不是，快一点**。
-· **不简洁**：Lua 那份是 Python 的**两倍行数**（02：90 对 40）—— 因为它多带三样东西：
-  **原来的做法（在这个文件的头里）· 断言（数会自己作废）· DuckDB 那一边（对照不会走散）**。
-· **快一点**：01 0.02 对 0.10 秒 · 02 0.10 对 0.10 秒 · 03（最重的那格）**0.68 对 1.28 秒**
-  ⇒ 快不到两倍，不是一个数量级。**「量」这件事从 Python 搬进了 Rust（pqt）**，
-  所以快的只是那些真的在量东西的格子。
+**结论（量过的 · 两边跑同一批数据 · 代码行去掉空行、注释、整块注释与文档字符串）**：
+**简洁不是，快一点**。
+· **代码行：有的更长，有的更短**（01：47 对 72 —— Lua 反而更短；02：62 对 39；03：55 对 32）
+  ⇒ 差的那几行来自**那一格多做的事**（DuckDB 那一边 · 断言），不是来自语言 ✓
+· **总行明显更长**（93–114 对 42–82）⇒ 那是**头里的文档**：
+  **原来的做法（就在头里）· 那一格问的是什么 · 结论** ⇒ 不是代码 ✓
+· **快 1.9–4.5 倍**（01：0.02 对 0.09 秒 · 03：0.67 对 1.24 秒）—— 快的是那些**真在量东西**的格子
+  （「量」从 Python 搬进了 Rust，Lua 只做编排）⇒ **不是一个数量级** ✓
+
+⇒ **我们真正换来的不是快也不是短，是「不会烂」**：断言、旧做法在旁边、不用装环境。
 
 ⇒ **我们真正换来的不是快也不是短，是「不会烂」**：断言、旧做法在旁边、不用装环境。
 
@@ -65,7 +69,10 @@ local PAIRS = {
 	},
 }
 
---- 一个文件多少行：代码行（去掉空行与注释）与总行。
+--- 一个文件多少行：**代码行**（去掉空行、注释行、整块的注释与文档字符串）与总行。
+---
+--- **整块的也要去掉**：Lua 的 `--[[ ... ]]` 里面的行不以 `--` 开头（会被当成代码），
+--- Python 的 `"""..."""` 同理 ⇒ 两边都用「块状态」来数。
 local function lines_of(path)
 	local ok, text = pcall(io.read, path)
 	if not ok or text == nil then
@@ -76,9 +83,25 @@ local function lines_of(path)
 		total = total + 1
 	end
 	local code = 0
+	local in_block = false
 	for line in string.gmatch(text, "([^\n]+)") do
 		local stripped = string.match(line, "^%s*(.-)%s*$")
-		if stripped ~= "" and not string.match(stripped, "^%-%-") and not string.match(stripped, "^#") then
+		-- 块的起止：Lua 的 `--[[` 与 Python 的 `"""`。
+		local opens = string.match(stripped, "^%-%-%[%[") or string.match(stripped, '^%\"%\"%\"')
+		local closes = string.match(stripped, "%]%]") or string.match(stripped, '%\"%\"%\"')
+		if in_block then
+			if closes then
+				in_block = false
+			end
+		elseif opens then
+			-- 同一行里开又闭的（例如 `"""docstring"""`）不算块。
+			local opens_at = string.find(stripped, opens, 1, true)
+			-- 收尾的那一个要在起头的那一个**之后**（`"""doc"""` 同一行 ⇒ 不算块）。
+			local closes_at = closes and string.find(stripped, closes, opens_at + 1, true) or nil
+			in_block = not (closes_at and closes_at > opens_at)
+		elseif stripped ~= ""
+			and not string.match(stripped, "^%-%-")
+			and not string.match(stripped, "^#") then
 			code = code + 1
 		end
 	end
@@ -141,7 +164,7 @@ for _, pair in ipairs(PAIRS) do
 end
 
 print("")
-print("（行 = 代码行/总行；秒 = 跑一遍的墙钟）")
-print("⇒ 简洁不是，快一点：不简洁（Lua 那份多带三样东西），")
-print("   快的是那些真在量东西的格子（「量」搬进了 Rust）。")
+print("（行 = 代码行/总行；代码行去掉空行、注释、整块注释与文档字符串；秒 = 跑一遍的墙钟）")
+print("⇒ 简洁不是，快一点：代码行有的更长有的更短（差的是那一格多做的事），")
+print("   总行长的是头里的文档；快的是那些真在量东西的格子（「量」搬进了 Rust）。")
 print("   换来的是「不会烂」：断言、旧做法在旁边、不用装环境。")
