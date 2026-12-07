@@ -5,7 +5,7 @@
 
 这一格以前要在外面读列索引（Python 加 pyarrow 读不到 ⇒ 要自己解 thrift 的列索引）。
 
-**原来的做法**：`lab/python/column_index.py` —— 自己解 thrift 的列索引（`list<binary> min_values` 与 `max_values`）。
+**原来的做法**：（Python 手工解 thrift 的列索引，没留） —— 读列索引那段字节，按 thrift compact protocol 解出 `list<binary> min_values` 与 `max_values`。
 
 **用 pqt + Lua 怎么做**：`pqt.page` 直接给出每一页的 min 与 max ✓
 （工具自己解 thrift 的页头与列索引）。

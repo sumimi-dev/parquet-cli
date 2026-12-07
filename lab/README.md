@@ -11,11 +11,13 @@
 lab/
   01-metadata-cost.luau     代码：一行注释都没有
   01-metadata-cost.md       说明：那一格问什么 · 原来的做法 · 现在的做法 · 量出来的数
-  python/acct.py            原来的那份 Python（也没有注释）
+  python/acct.py            原来的那份 Python（作对照参考，也没有注释）
 ```
 
 ⇒ **代码里不写注释，说明写在同名的 .md 里** ⇒ 代码文件的大小就是代码的大小，
 两边的语言也就好比较了（见第 13 格）。
+⇒ **两套都在**：每格都有「原来的做法」（Python 或 SQL）在 `lab/python/`，
+能跑的都在那儿 ⇒ **对照着跑一遍**就知道差在哪。
 
 ## 二 · 跑
 
@@ -35,7 +37,25 @@ pqt script lab/12-page-stats.luau        # 每页的值范围（读者跳页用�
 pqt script lab/13-two-languages.luau     # Lua 与 Python 到底差在哪
 ```
 
-## 三 · 每一格量什么
+## 三 · 原来的做法（对照参考）
+
+| 那一格 | 原来的那份 |
+|---|---|
+| 01 元数据的账 | [python/acct.py](python/acct.py) |
+| 02 逐列对账 | [python/coldiff.py](python/coldiff.py) |
+| 03 压缩级别的曲线 | [python/levels.py](python/levels.py) |
+| 04 形状与编码 | [python/shapes.py](python/shapes.py) |
+| 05 矩阵 | [python/final.py](python/final.py) |
+| 06 页的字节 | [python/bytes.py](python/bytes.py) |
+| 07 那一段是什么 | [python/rawpage.py](python/rawpage.py) |
+| 08 逐列的账 | 一个临时的 Rust 程序（没留） |
+| 09 验数 | [python/verify.sql](python/verify.sql) |
+| 10 DuckDB 的规矩 | 读它的源码 + 在外面量 |
+| 11 点查要读多少字节 | 在引擎里数 IO |
+| 12 每页的值范围 | Python 手工解 thrift 的列索引（没留） |
+| 13 两种语言 | —— |
+
+## 四 · 每一格量什么
 
 | # | 那一格 | 说明 |
 |---|---|---|
@@ -56,7 +76,7 @@ pqt script lab/13-two-languages.luau     # Lua 与 Python 到底差在哪
 **十三格全部落在 pqt 或 pqt+Lua 里** —— 06 要的那一个能力（读一页的字节）与
 11 要的那一个能力（读者真要读的字节）都做进了工具里。
 
-## 四 · 这一轮 pqt 自己长出来的能力
+## 五 · 这一轮 pqt 自己长出来的能力
 
 为了让上面的实验不必去外面做：
 
@@ -71,7 +91,7 @@ pqt script lab/13-two-languages.luau     # Lua 与 Python 到底差在哪
   会 panic（写到一半才炸）⇒ 现在是 `encoding byte-stream-split does not fit the
   column note (Bytes)`。
 
-## 五 · 纪律
+## 六 · 纪律
 
 - **比 writer 必须对齐行组大小**（不对齐 ⇒ 字典页重复的次数不同 ⇒ 假的「差 35%」）。
 - **比大小还要对齐功能集**：bloom filter · 页索引 · 压缩级别 · 字典。
