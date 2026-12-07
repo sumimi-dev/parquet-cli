@@ -8,8 +8,6 @@
 //! arrow-rs keeps its thrift types to itself, so the header is read here: a
 //! small reader for the thrift compact protocol, enough for a page header.
 
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
@@ -114,8 +112,17 @@ pub fn hex(bytes: &[u8]) -> String {
 /// `column` picks one column (by its path); `bytes` is how many bytes of each
 /// page's head to keep.
 pub fn pages(path: &Path, column: Option<&str>, bytes: usize) -> Result<Vec<PageFacts>> {
-    let metadata = crate::meta::open(path)?;
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    pages_of(&crate::meta::Source::Path(path), column, bytes)
+}
+
+/// The same, for a file that is not on disk.
+pub fn pages_of(
+    source: &crate::meta::Source,
+    column: Option<&str>,
+    bytes: usize,
+) -> Result<Vec<PageFacts>> {
+    let metadata = source.open()?;
+    let mut file = source.reader()?;
 
     let mut facts = Vec::new();
     for (group_index, group) in metadata.row_groups().iter().enumerate() {
@@ -139,7 +146,11 @@ pub fn pages(path: &Path, column: Option<&str>, bytes: usize) -> Result<Vec<Page
 
             // The decompressed pages, in the same order (arrow-rs reads them
             // and knows how every codec is packed).
-            let plain = plain_pages(path, group_index, position)?;
+            //
+            // **The wasm build has no codec for some formats** ⇒ then there
+            // are no decompressed bytes, but the compressed ones are still
+            // there ⇒ the command still answers.
+            let plain = plain_pages(source, group_index, position).unwrap_or_default();
 
             // What the column index says about each page's values — that is
             // what a reader uses to skip a page.
@@ -150,8 +161,7 @@ pub fn pages(path: &Path, column: Option<&str>, bytes: usize) -> Result<Vec<Page
                 let header = read_page_header(&mut file, offset as u64)?;
                 let payload_at = offset + header.length as i64;
                 let mut head = vec![0u8; bytes];
-                file.seek(SeekFrom::Start(payload_at as u64))?;
-                let read = file.read(&mut head)?;
+                let read = file.read_at(payload_at as u64, &mut head)?;
                 head.truncate(read);
 
                 let plain_head = plain
@@ -234,10 +244,8 @@ pub fn page_bounds(
 }
 
 /// The decompressed payload of every page of one column chunk.
-fn plain_pages(path: &Path, group: usize, column: usize) -> Result<Vec<Vec<u8>>> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let reader =
-        SerializedFileReader::new(file).with_context(|| format!("read {}", path.display()))?;
+fn plain_pages(source: &crate::meta::Source, group: usize, column: usize) -> Result<Vec<Vec<u8>>> {
+    let reader = SerializedFileReader::new(source.reader()?).context("read the file")?;
     let row_group = reader
         .get_row_group(group)
         .with_context(|| format!("row group {group}"))?;
@@ -267,10 +275,9 @@ struct Header {
 }
 
 /// Read the page header at that offset.
-fn read_page_header(file: &mut File, offset: u64) -> Result<Header> {
-    file.seek(SeekFrom::Start(offset))?;
+fn read_page_header(file: &mut crate::meta::Reader, offset: u64) -> Result<Header> {
     let mut buffer = vec![0u8; 4096];
-    let read = file.read(&mut buffer)?;
+    let read = file.read_at(offset, &mut buffer)?;
     buffer.truncate(read);
     let mut thrift = Thrift::new(&buffer);
     let header = thrift.page_header()?;

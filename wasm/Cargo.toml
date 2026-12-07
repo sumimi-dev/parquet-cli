@@ -1,0 +1,23 @@
+[package]
+name = "pqt-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The read-only half of parquet-cli, as a WebAssembly module."
+
+# Its own workspace: this crate is a build artifact, not something to publish.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The tool itself, without the Lua engine (Luau is C++, and a browser has no
+# C++ toolchain) and without the codecs that are C.
+parquet-cli = { path = "..", default-features = false }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

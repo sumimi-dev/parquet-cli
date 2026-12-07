@@ -1,6 +1,6 @@
 [package]
 name = "parquet-cli"
-version = "0.3.9"
+version = "0.3.10"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -19,21 +19,26 @@ path = "src/lib.rs"
 name = "pqt"
 path = "src/main.rs"
 
+[features]
+default = ["lua"]
+# Luau is the way in for scripts: everything the command line can do is
+# exposed to them, in DuckDB's vocabulary.
+#
+# **The wasm build does not have it** — Luau is C++, and a browser has no C++
+# toolchain ⇒ the scripts are a native-only thing.
+lua = ["dep:mlua"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-# Luau is the way in for scripts: everything the command line can do is
-# exposed to them, in DuckDB's vocabulary.
-mlua = { version = "0.12", features = ["luau", "serde", "serialize"] }
+mlua = { version = "0.12", features = ["luau", "serde", "serialize"], optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
-# arrow-rs' Parquet implementation. The default features bring the codecs that
-# matter in practice (zstd, snappy, gzip, brotli, lz4) plus the Arrow bridge
-# for reading and writing row data.
-parquet = { version = "60", features = ["arrow"] }
 # The Arrow types the Parquet reader hands back. Same major version as the
-# `parquet` crate above, so there is one Arrow in the build.
+# `parquet` crate below, so there is one Arrow in the build.
 arrow-array = "60"
+arrow-buffer = "60"
 arrow-schema = "60"
+bytes = "1"
 # `take` with an index of zeros turns a column into a constant one, which is
 # how the contrast measures what a column's values cost.
 arrow-select = "60"
@@ -43,6 +48,19 @@ fsst-rs = "0.7"
 # The sort: writing a file in key order is what makes the row groups' min and
 # max worth something.
 arrow-ord = "60"
+
+# arrow-rs' Parquet implementation. The default features bring the codecs that
+# matter in practice (zstd, snappy, gzip, brotli, lz4) plus the Arrow bridge
+# for reading and writing row data.
+#
+# **The wasm build has no C toolchain** ⇒ the codecs that are C (zstd, gzip,
+# brotli, lz4) are off there; snappy is pure Rust and stays. The metadata —
+# which is what most of the tool reads — needs no codec at all.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+parquet = { version = "60", features = ["arrow"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
 
 [profile.release]
 opt-level = 3

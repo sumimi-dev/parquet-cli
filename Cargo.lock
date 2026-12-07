@@ -761,13 +761,15 @@ dependencies = [
 
 [[package]]
 name = "parquet-cli"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "anyhow",
  "arrow-array",
+ "arrow-buffer",
  "arrow-ord",
  "arrow-schema",
  "arrow-select",
+ "bytes",
  "clap",
  "fsst-rs",
  "mlua",

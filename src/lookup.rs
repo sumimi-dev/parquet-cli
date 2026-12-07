@@ -69,9 +69,18 @@ pub fn lookup(
     condition: &Condition,
     columns: Option<&[String]>,
 ) -> Result<LookupFacts> {
-    let metadata = crate::meta::open(path)?;
-    let facts = crate::meta::file_facts(path)?;
-    let column_facts = crate::meta::column_facts(path, false)?;
+    lookup_of(&crate::meta::Source::Path(path), condition, columns)
+}
+
+/// The same, for a file that is not on disk.
+pub fn lookup_of(
+    source: &crate::meta::Source,
+    condition: &Condition,
+    columns: Option<&[String]>,
+) -> Result<LookupFacts> {
+    let metadata = source.open()?;
+    let facts = crate::meta::file_facts_of(source)?;
+    let column_facts = crate::meta::column_facts_of(source, false)?;
 
     // The columns a reader has to fetch: the ones the condition names, plus
     // the ones that were asked for.

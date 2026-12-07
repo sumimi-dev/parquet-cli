@@ -2,13 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
+use std::io::Seek;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use bytes::Bytes;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::data_type::AsBytes;
 use parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
+use parquet::file::reader::{ChunkReader, Length};
 use parquet::file::statistics::Statistics;
 use serde_json::{json, Map, Value};
 
@@ -16,13 +19,146 @@ use crate::value::{data_type_name, field_json};
 
 /// Open a Parquet file and read its footer.
 pub fn open(path: &Path) -> Result<Arc<ParquetMetaData>> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    // The page index is what says how many pages a column has, and how big it
-    // is; without it those numbers are zero.
-    let options = ArrowReaderOptions::default().with_page_index_policy(PageIndexPolicy::Optional);
-    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(file, options)
-        .with_context(|| format!("read the footer of {}", path.display()))?;
-    Ok(builder.metadata().clone())
+    Source::Path(path).open()
+}
+
+/// A file to read: a path on disk, or bytes already in memory.
+///
+/// **The wasm build has no filesystem**, so everything that reads a file takes
+/// one of these. The path is the usual case; the bytes are what a browser
+/// hands over.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    /// A path on disk.
+    Path(&'a Path),
+    /// The bytes of the file, already in memory.
+    Bytes(&'a [u8]),
+}
+
+impl<'a> Source<'a> {
+    /// A reader over the file's bytes.
+    pub fn reader(&self) -> Result<Reader> {
+        match self {
+            Source::Path(path) => Reader::open(path),
+            Source::Bytes(bytes) => Ok(Reader::from_bytes(bytes)),
+        }
+    }
+
+    /// How many bytes the file takes.
+    pub fn size(&self) -> Result<u64> {
+        match self {
+            Source::Path(path) => Ok(std::fs::metadata(path)
+                .with_context(|| format!("the size of {}", path.display()))?
+                .len()),
+            Source::Bytes(bytes) => Ok(bytes.len() as u64),
+        }
+    }
+
+    /// The footer: the metadata.
+    pub fn open(&self) -> Result<Arc<ParquetMetaData>> {
+        // The page index is what says how many pages a column has, and how big
+        // it is; without it those numbers are zero.
+        let options =
+            ArrowReaderOptions::default().with_page_index_policy(PageIndexPolicy::Optional);
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new_with_options(self.reader()?, options)
+                .context("read the footer")?;
+        Ok(builder.metadata().clone())
+    }
+}
+
+/// A reader over a Parquet file: on disk, or already in memory.
+///
+/// **One type for both**, so everything that reads a file works the same way
+/// either way — the wasm build has no filesystem, and a browser hands over
+/// bytes.
+pub struct Reader {
+    inner: ReaderInner,
+}
+
+enum ReaderInner {
+    File(File),
+    Bytes(Bytes),
+}
+
+impl Reader {
+    /// Open a file on disk.
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        Ok(Reader {
+            inner: ReaderInner::File(file),
+        })
+    }
+
+    /// Read a few bytes at an offset.
+    pub fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<usize> {
+        match &mut self.inner {
+            ReaderInner::File(file) => {
+                file.seek(std::io::SeekFrom::Start(offset))?;
+                Ok(std::io::Read::read(file, buffer)?)
+            }
+            ReaderInner::Bytes(bytes) => {
+                let start = (offset as usize).min(bytes.len());
+                let end = (start + buffer.len()).min(bytes.len());
+                let slice = &bytes[start..end];
+                buffer[..slice.len()].copy_from_slice(slice);
+                Ok(slice.len())
+            }
+        }
+    }
+
+    /// Read from bytes that are already in memory.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Reader {
+            inner: ReaderInner::Bytes(Bytes::copy_from_slice(bytes)),
+        }
+    }
+}
+
+impl Length for Reader {
+    fn len(&self) -> u64 {
+        match &self.inner {
+            ReaderInner::File(file) => file.metadata().map(|meta| meta.len()).unwrap_or(0),
+            ReaderInner::Bytes(bytes) => bytes.len() as u64,
+        }
+    }
+}
+
+impl ChunkReader for Reader {
+    type T = Box<dyn std::io::Read + Send + Sync>;
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        match &self.inner {
+            ReaderInner::File(file) => file.get_bytes(start, length),
+            ReaderInner::Bytes(bytes) => {
+                let start = start as usize;
+                let end = (start + length).min(bytes.len());
+                Ok(bytes.slice(start..end))
+            }
+        }
+    }
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+        match &self.inner {
+            ReaderInner::File(file) => {
+                let mut file = file.try_clone()?;
+                file.seek(std::io::SeekFrom::Start(start))?;
+                Ok(Box::new(file))
+            }
+            ReaderInner::Bytes(bytes) => {
+                let start = start as usize;
+                Ok(Box::new(std::io::Cursor::new(bytes.slice(start..))))
+            }
+        }
+    }
+}
+
+/// The name of a source, for the messages.
+pub fn source_name(source: &Source) -> String {
+    match source {
+        Source::Path(path) => path.display().to_string(),
+        Source::Bytes(_) => "<bytes>".to_string(),
+    }
 }
 
 /// What the footer says about the file as a whole.
@@ -158,7 +294,12 @@ fn chunk_pages(metadata: &ParquetMetaData, group: usize, position: usize) -> usi
 
 /// File-level facts: size, rows, row groups, who wrote it.
 pub fn facts(path: &Path) -> Result<Value> {
-    let file = file_facts(path)?;
+    facts_of(&Source::Path(path))
+}
+
+/// The same, for a file that is not on disk.
+pub fn facts_of(source: &Source) -> Result<Value> {
+    let file = file_facts_of(source)?;
     Ok(json!({
         "file": file.path,
         "size_bytes": file.size_bytes,
@@ -206,9 +347,14 @@ pub fn facts(path: &Path) -> Result<Value> {
 
 /// The footer, read as facts.
 pub fn file_facts(path: &Path) -> Result<FileFacts> {
-    let metadata = open(path)?;
+    file_facts_of(&Source::Path(path))
+}
+
+/// The same, for a file that is not on disk.
+pub fn file_facts_of(source: &Source) -> Result<FileFacts> {
+    let metadata = source.open()?;
     let file = metadata.file_metadata();
-    let size_bytes = std::fs::metadata(path)?.len();
+    let size_bytes = source.size()?;
     let rows = file.num_rows();
 
     let mut compressions = BTreeSet::new();
@@ -257,7 +403,7 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
         .unwrap_or_default();
 
     let footer_bytes = size_bytes as i64 - column_bytes;
-    let metadata_bytes = metadata_size(path).unwrap_or(footer_bytes);
+    let metadata_bytes = metadata_size(source).unwrap_or(footer_bytes);
     let typical_group = if row_group_bytes.is_empty() {
         0
     } else {
@@ -266,7 +412,7 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
     let largest_group = row_group_bytes.iter().copied().max().unwrap_or(0);
 
     Ok(FileFacts {
-        path: path.display().to_string(),
+        path: source_name(source),
         size_bytes,
         rows,
         row_groups: metadata.row_groups().len(),
@@ -300,16 +446,24 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
 ///
 /// A Parquet file ends with the metadata, its length as four little-endian
 /// bytes, and the magic `PAR1`.
-fn metadata_size(path: &Path) -> Option<i64> {
+fn metadata_size(source: &Source) -> Option<i64> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
+    let size = source.size().ok()?;
     if size < 8 {
         return None;
     }
-    file.seek(SeekFrom::Start(size - 8)).ok()?;
     let mut tail = [0u8; 8];
-    file.read_exact(&mut tail).ok()?;
+    match source {
+        Source::Path(path) => {
+            let mut file = File::open(path).ok()?;
+            file.seek(SeekFrom::Start(size - 8)).ok()?;
+            file.read_exact(&mut tail).ok()?;
+        }
+        Source::Bytes(bytes) => {
+            let start = (size - 8) as usize;
+            tail.copy_from_slice(bytes.get(start..start + 8)?);
+        }
+    }
     if &tail[4..8] != b"PAR1" {
         return None;
     }
@@ -319,9 +473,13 @@ fn metadata_size(path: &Path) -> Option<i64> {
 
 /// The schema, as Arrow sees it.
 pub fn schema(path: &Path) -> Result<Value> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .with_context(|| format!("read the footer of {}", path.display()))?;
+    schema_of(&Source::Path(path))
+}
+
+/// The same, for a file that is not on disk.
+pub fn schema_of(source: &Source) -> Result<Value> {
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(source.reader()?).context("read the footer")?;
     let arrow_schema = builder.schema().clone();
     let fields: Vec<Value> = arrow_schema
         .fields()
@@ -329,16 +487,20 @@ pub fn schema(path: &Path) -> Result<Value> {
         .map(|field| field_json(field.as_ref()))
         .collect();
     Ok(json!({
-        "file": path.display().to_string(),
+        "file": source_name(source),
         "fields": fields,
     }))
 }
 
 /// The schema as flat lines: `name  type  nullable`.
 pub fn schema_lines(path: &Path) -> Result<Vec<(String, String, bool)>> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .with_context(|| format!("read the footer of {}", path.display()))?;
+    schema_lines_of(&Source::Path(path))
+}
+
+/// The same, for a file that is not on disk.
+pub fn schema_lines_of(source: &Source) -> Result<Vec<(String, String, bool)>> {
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(source.reader()?).context("read the footer")?;
     let arrow_schema = builder.schema().clone();
     let mut lines = Vec::new();
     for field in arrow_schema.fields().iter() {
@@ -355,11 +517,16 @@ pub fn schema_lines(path: &Path) -> Result<Vec<(String, String, bool)>> {
 ///
 /// With `scan`, the file is also read so the distinct counts are exact.
 pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
-    let metadata = open(path)?;
-    let arrow_types = arrow_leaf_types(path)?;
+    column_facts_of(&Source::Path(path), scan)
+}
+
+/// The same, for a file that is not on disk.
+pub fn column_facts_of(source: &Source, scan: bool) -> Result<Vec<ColumnFacts>> {
+    let metadata = source.open()?;
+    let arrow_types = arrow_leaf_types_of(source)?;
 
     let distinct_counts: Option<Vec<(HashSet<String>, u64)>> = if scan {
-        Some(scan_distinct(path)?)
+        Some(scan_distinct_of(source)?)
     } else {
         None
     };
@@ -486,8 +653,13 @@ pub fn column_facts(path: &Path, scan: bool) -> Result<Vec<ColumnFacts>> {
 
 /// Per-column statistics as JSON.
 pub fn columns(path: &Path, scan: bool) -> Result<Value> {
-    let file = file_facts(path)?;
-    let facts = column_facts(path, scan)?;
+    columns_of(&Source::Path(path), scan)
+}
+
+/// The same, for a file that is not on disk.
+pub fn columns_of(source: &Source, scan: bool) -> Result<Value> {
+    let file = file_facts_of(source)?;
+    let facts = column_facts_of(source, scan)?;
 
     let mut out = Vec::new();
     for column in facts {
@@ -575,7 +747,7 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
     }
 
     Ok(json!({
-        "file": path.display().to_string(),
+        "file": source_name(source),
         "size_bytes": file.size_bytes,
         "column_bytes": file.column_bytes,
         "footer_bytes": file.footer_bytes,
@@ -611,10 +783,9 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
 /// The Arrow schema of a file is a friendlier name for a column than the
 /// physical type is: `BYTE_ARRAY` is what the bytes are, `utf8` is what they
 /// mean.
-fn arrow_leaf_types(path: &Path) -> Result<BTreeMap<String, String>> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .with_context(|| format!("read the footer of {}", path.display()))?;
+fn arrow_leaf_types_of(source: &Source) -> Result<BTreeMap<String, String>> {
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(source.reader()?).context("read the footer")?;
     let arrow_schema = builder.schema().clone();
 
     let mut types = BTreeMap::new();
@@ -669,8 +840,12 @@ struct ColumnStats {
 /// Read the file and count the distinct values of every column, and how many
 /// bytes the values take.
 pub fn scan_distinct(path: &Path) -> Result<Vec<(HashSet<String>, u64)>> {
-    let file = File::open(path)?;
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file)?
+    scan_distinct_of(&Source::Path(path))
+}
+
+/// The same, for a file that is not on disk.
+pub fn scan_distinct_of(source: &Source) -> Result<Vec<(HashSet<String>, u64)>> {
+    let reader = ParquetRecordBatchReaderBuilder::try_new(source.reader()?)?
         .with_batch_size(8192)
         .build()?;
     let mut sets: Vec<(HashSet<String>, u64)> = Vec::new();

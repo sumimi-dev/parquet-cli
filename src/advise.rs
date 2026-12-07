@@ -124,8 +124,16 @@ impl Advice {
 /// in them, so the advice can say whether a column is expensive because of its
 /// values or because of its shape. That costs a rewrite of the file.
 pub fn advise(path: &Path, scan: bool, contrast: Option<usize>) -> Result<Advice> {
-    let file = meta::file_facts(path)?;
-    let facts = meta::column_facts(path, scan)?;
+    advise_of(&meta::Source::Path(path), scan, contrast)
+}
+
+/// The same, for a file that is not on disk.
+///
+/// The contrast step (writing the largest columns again as constants) needs
+/// a place to write, so it only happens for a file on disk.
+pub fn advise_of(source: &meta::Source, scan: bool, contrast: Option<usize>) -> Result<Advice> {
+    let file = meta::file_facts_of(source)?;
+    let facts = meta::column_facts_of(source, scan)?;
 
     let mut columns: Vec<ColumnAdvice> = facts
         .iter()
@@ -156,6 +164,14 @@ pub fn advise(path: &Path, scan: bool, contrast: Option<usize>) -> Result<Advice
             file.rows / file.row_groups as i64
         };
         for index in order.into_iter().take(count) {
+            // The contrast step writes the column again, so it needs a place
+            // to write: only a file on disk has one.
+            let Some(path) = (match source {
+                crate::meta::Source::Path(path) => Some(path),
+                crate::meta::Source::Bytes(_) => None,
+            }) else {
+                continue;
+            };
             let (value_bytes, structure_bytes) =
                 contrast_column(path, index, &facts[index], rows_per_group)?;
             columns[index].value_bytes = Some(value_bytes);

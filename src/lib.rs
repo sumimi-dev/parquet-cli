@@ -10,6 +10,7 @@ pub mod bench;
 pub mod compare;
 pub mod fsst;
 pub mod lookup;
+#[cfg(feature = "lua")]
 pub mod lua;
 pub mod meta;
 pub mod output;
@@ -18,6 +19,8 @@ pub mod plan;
 pub mod prune;
 pub mod rows;
 pub mod sort;
+#[cfg(feature = "lua")]
 pub mod stdlib;
 pub mod validate;
 pub mod value;
+pub mod wasm;

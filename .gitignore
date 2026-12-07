@@ -1,1 +1,4 @@
 /target
+
+# The WebAssembly module is a build artifact: the release workflow builds it.
+/wasm/target/

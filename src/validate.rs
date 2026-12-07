@@ -9,8 +9,6 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use crate::meta::open;
-
 /// One check and what it found.
 struct Check {
     name: &'static str,
@@ -20,8 +18,13 @@ struct Check {
 
 /// Run every check against a file.
 pub fn validate(path: &Path) -> Result<Value> {
-    let metadata = open(path)?;
-    let file_size = std::fs::metadata(path)?.len();
+    validate_of(&crate::meta::Source::Path(path))
+}
+
+/// The same, for a file that is not on disk.
+pub fn validate_of(source: &crate::meta::Source) -> Result<Value> {
+    let metadata = source.open()?;
+    let file_size = source.size()?;
     let file = metadata.file_metadata();
     let mut checks = Vec::new();
 
@@ -119,7 +122,7 @@ pub fn validate(path: &Path) -> Result<Value> {
 
     let ok = checks.iter().all(|check| check.ok);
     Ok(json!({
-        "file": path.display().to_string(),
+        "file": crate::meta::source_name(source),
         "ok": ok,
         "checks": checks
             .iter()
