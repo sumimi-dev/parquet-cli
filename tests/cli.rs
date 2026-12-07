@@ -534,6 +534,7 @@ fn the_dictionary_is_left_out_when_the_values_do_not_repeat() {
     // A column whose values are all different does not pay for a dictionary.
     let columns = vec![plan::Column {
         name: "id".to_string(),
+        kind: Some(plan::Kind::Integer),
         distinct: Some(1000),
         bytes: Some(8_000),
         rows: 1000,
@@ -775,12 +776,14 @@ fn a_dictionary_is_left_out_when_the_values_do_not_repeat() {
     let columns = vec![
         plan::Column {
             name: "id".to_string(),
+            kind: Some(plan::Kind::Integer),
             distinct: Some(3),
             bytes: Some(24),
             rows: 3,
         },
         plan::Column {
             name: "path".to_string(),
+            kind: Some(plan::Kind::Bytes),
             distinct: Some(1),
             bytes: Some(12),
             rows: 3,

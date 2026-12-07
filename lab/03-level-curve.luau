@@ -1,11 +1,37 @@
--- 实验三 · **压缩级别的曲线**：同一个级别上，两个 writer 压得一样吗。
---
--- 这一格以前用 Python 调两个命令行跑（ours 用 pqt bench，DuckDB 用它的 COPY），
--- 现在都是 pqt 自己的事：`pqt.bench` 写我们的，`os.execute` 叫 `dudb` 写 DuckDB 的。
---
--- **要按你真正用的级别比，不是按级别这个名字比** —— 这一格就是量那件事的。
---
--- 跑：pqt script lab/03-level-curve.luau   （要本机有 dudb）
+--[[
+实验 03 · 压缩级别的曲线（同一个级别上，两个 writer 压得一样吗）
+============================================================
+
+量什么：把压缩级别 1 / 2 / 3 / 9 / 19 各跑一遍，两边都跑，比字节。
+**要按你真正用的级别比，不是按级别这个名字比** —— 这一格就是量那件事的：
+2026-12-07 量出来的结论是「级别 1 时我们压得更狠，级别 19 时两边才拉平」。
+
+**原来的做法（Python 调两个命令行）**：我们那一边调 `pqt bench`，DuckDB 那一边调它的
+`COPY ... TO`，Python 只管把两边的数排成一张表。
+
+```python
+# levels.py —— 两边的级别曲线
+def duckdb_size(csv, out, level):
+    sql = (f"COPY (SELECT * FROM read_csv('{csv}')) TO '{out}' "
+           f"(FORMAT PARQUET, COMPRESSION ZSTD, COMPRESSION_LEVEL {level})")
+    subprocess.run([DUCKDB, "-no-agent", "-c", sql], check=True, capture_output=True)
+    return os.path.getsize(out)
+
+def ours_size(src, out, level):
+    cmd = [PQT, "bench", src, "--out", out,
+           "--with", "compression=zstd", "--with", f"compression_level={level}"]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return os.path.getsize(out)
+
+for level in [1, 2, 3, 9, 19]:
+    print(level, duckdb_size(csv, out, level), ours_size(src, out, level))
+```
+
+**用 pqt + Lua 怎么做**：`pqt.bench` 写我们的，`os.execute` 叫 `dudb` 写 DuckDB 的，
+Lua 把两边的数排成表。**同一批行、同一个行组大小、同一个级别**。
+
+	pqt script lab/03-level-curve.luau
+]]
 
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
@@ -47,7 +73,7 @@ for _, level in ipairs({ 1, 2, 3, 9, 19 }) do
 	local bench = pqt.bench(source, { compression = "zstd", compression_level = level })
 	local ours = bench.runs[1].bytes
 	local ours_path = directory .. "/ours-level.parquet"
-	pqt.write(ours_path, f.rows("sorted"), {
+	pqt.write(ours_path, rows, {
 		compression = "zstd",
 		compression_level = level,
 		row_group_size = f.params.row_group_size,

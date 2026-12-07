@@ -27,7 +27,108 @@ pqt compare shards/                  # 几个文件之间哪里不一致
 **每条命令都有 `--json`**（给程序读一个对象）；默认给人看的是表。
 **`pqt bench`** 是那一支：把文件再写一遍，报它多重。
 
-## 二 · 词表是 DuckDB 的
+## 二 · 用 pqt 加速 Parquet 的实验（十件事）
+
+**pqt 是 Parquet 的原语 + 一套 Lua**：量一件事要写的代码，从「读文件、切字节、猜格式」
+变成「调一个函数、比两个数」。下面十件事是实验里最常做的那些，
+**每件给一个能直接抄的例子**；**细节与可跑的完整版在 `lab/`**（`lab/README.md` 是索引）。
+
+**1 · 钱花在哪（不用切字节）** —— `pqt info` 报得出文件的几处：
+
+```lua
+local facts = pqt.info("file.parquet")
+print(facts.data_bytes, facts.dictionary_bytes, facts.page_index_bytes,
+      facts.bloom_filter_bytes, facts.footer_bytes)
+```
+
+⇒ `lab/01-metadata-cost.luau`
+
+**2 · 逐列比两个文件** —— 两边各读一遍，按列名对齐：
+
+```lua
+local a = pqt.columns("ours.parquet").columns
+local b = pqt.columns("theirs.parquet").columns
+```
+
+⇒ `lab/02-column-diff.luau`
+
+**3 · 换个写法会多重** —— `bench` 就是「再写一遍，报它多重」：
+
+```lua
+local run = pqt.bench("file.parquet", { compression = "zstd", compression_level = 19 })
+print(run.runs[1].bytes)
+```
+
+⇒ `lab/05-matrix.luau`
+
+**4 · 自己写一份** —— 造一张表，`write` 吃它（方案用 DuckDB 的词）：
+
+```lua
+pqt.write("out.parquet", { { id = 1, country = "US" } },
+          { compression = "zstd", parquet_version = "v2" })
+```
+
+⇒ `lab/04-shapes.luau`（造几种形状各写一遍）
+
+**5 · 排过序再写** —— 排序是两头都赚的那一格：
+
+```lua
+pqt.sort("file.parquet", "id", "sorted.parquet", { compression = "zstd" })
+```
+
+⇒ `lab/04-shapes.luau`
+
+**6 · 一个谓词要读几个行组** —— 按文件自己的统计（不读数据，很便宜）：
+
+```lua
+local stats = pqt.prune("file.parquet", { column = "id", op = ">", value = 90000 })
+print(stats.groups_read, "of", stats.groups_total)
+```
+
+⇒ `test/02-prune-by-statistics.luau`（那一格的断言在测试集里）
+
+**7 · 验数（更小的那一份是不是同一批数据）** —— 逐行逐列比，不用 SQL：
+
+```lua
+for batch in pqt.rows("ours.parquet", 1024) do
+  for _, row in batch do print(row.id) end
+end
+```
+
+⇒ `lab/09-verify.luau`（两边对着走，第一个不一样的报出来）
+
+**8 · 与 DuckDB 比大小** —— 用 `os.execute` 叫 `dudb` 写它那一份，**行组大小要对齐**：
+
+```lua
+os.execute('dudb sql "COPY (SELECT * FROM read_csv(\'rows.csv\')) TO \'theirs.parquet\' '
+  .. '(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 2000)"')
+```
+
+⇒ `lab/02-column-diff.luau`、`lab/10-bloom-rules.luau`
+
+**9 · 量 DuckDB 的规矩** —— 不用读它的源码：写几份，看数怎么变：
+
+```lua
+local facts = pqt.info("theirs.parquet")
+print(facts.bloom_filter_count, facts.bloom_filter_bytes)
+```
+
+⇒ `lab/07-thrift-sniff.luau`、`lab/10-bloom-rules.luau`
+
+**10 · 元数据的账要算齐** —— 页脚 + 页索引 + bloom filter 是读者**读数据之前**先付的：
+
+```lua
+local facts = pqt.info("file.parquet")
+print(facts.footer_bytes + facts.page_index_bytes + facts.bloom_filter_bytes)
+```
+
+⇒ `lab/01-metadata-cost.luau`
+
+**做实验的三条纪律**（每一格都适用）：
+**行组大小对齐**（否则量到的是行组数，不是 writer）· **功能集对齐**
+（bloom filter · 页索引 · 压缩级别 · 字典）· **一格只动一个变量**。
+
+## 三 · 词表是 DuckDB 的
 
 `pqt bench --with "compression=zstd" --with "compression_level=19"` —— 名字取自 DuckDB 的
 `COPY ... TO` 选项（`parquet_extension.cpp` 的 `copy_options`），短写法也认（`zstd:19`）。
@@ -81,7 +182,7 @@ pqt compare shards/                  # 几个文件之间哪里不一致
 **名字写错会报错**（`unknown option: compresion`），**还没做的选项会明说**
 （`field_ids is a DuckDB option we do not do yet`）—— 不会静默无效。
 
-## 三 · 三个最值钱的玩法
+## 四 · 三个最值钱的玩法
 
 ### 1 · 排序（compact 与 scanning 两头都赚）
 
@@ -109,7 +210,7 @@ pqt to file.parquet --out slim.parquet --format parquet --columns "id,country"
 `statistics_truncate_length`、`write_page_index` 每一个都要花钱：
 **先量，再决定开哪个**（`script/metadata-cost.luau` 就是量这个的）。
 
-## 四 · 脚本（Luau）：这一套的正面
+## 五 · 脚本（Luau）：这一套的正面
 
 命令行的每个能力都在脚本里，**方案是一张表**，**翻译在 Rust 里**（一个 backend 一个函数）。
 
@@ -164,7 +265,7 @@ pqt.write("out.parquet", { { id = 1, country = "US" } }, { compression = "zstd" 
 - 传给脚本的参数在 `arg[1]` 起（`arg[0]` 是脚本自己）；
 - **量出来的数才是结论** —— 别用「应该会」代替 `pqt bench` 的一次。
 
-## 五 · 测试集（Lua 写的）
+## 六 · 测试集（Lua 写的）
 
 `test/` 是测试集：**一个实验一个文件**，各自断言它量出来的东西。
 
@@ -188,7 +289,7 @@ cargo run --release -- test test/
 写新的实验就照着那个样子写：一个文件、一件事、只动一个变量、断言完打印一行 OK。
 CI 也会跑它（`cargo run --release -- test test/`）。
 
-## 六 · 几条容易搞错的
+## 七 · 几条容易搞错的
 
 - **`pqt info --lookup-cost` 的「一次查找读多少」假设文件按查询键排过**；没排过的话，
   一个谓词要读很多个行组（看 `advise` 的 `not-sorted`）。
@@ -212,7 +313,7 @@ CI 也会跑它（`cargo run --release -- test test/`）。
 - **Arrow 的扩展类型（`arrow.uuid`）会丢**：arrow-rs 60 不认识它，读进来是 `fixed_size_binary[16]`
   ⇒ 值一样（字节一样），**类型标注没了**。要保类型得升 arrow-rs。
 
-## 七 · 相关
+## 八 · 相关
 
 - 词表与来历：<https://github.com/sumimi-dev/mneme/issues/320>
 - 主人开的那四条（页脚多大 · 一次查找读多少 · 每行组的统计 · 再写一遍比大小）：

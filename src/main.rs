@@ -633,6 +633,7 @@ fn print_facts(out: &mut impl Write, facts: &Value) -> Result<()> {
         "dictionary_bytes",
         "page_index_bytes",
         "bloom_filter_bytes",
+        "bloom_filter_count",
         "page_count",
         "format_version",
         "created_by",

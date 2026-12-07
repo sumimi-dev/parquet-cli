@@ -334,6 +334,7 @@ fn register(lua: &Lua) -> mlua::Result<()> {
                 "dictionary_bytes": facts.dictionary_bytes,
                 "page_index_bytes": facts.page_index_bytes,
                 "bloom_filter_bytes": facts.bloom_filter_bytes,
+                "bloom_filter_count": facts.bloom_filter_count,
                 "page_count": facts.page_count,
                 "row_group_bytes": facts.row_group_bytes,
                 "lookup_reads_typical": facts.lookup_reads_typical,

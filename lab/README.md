@@ -2,7 +2,7 @@
 
 **这里放的是「量一件事」的程序，不是工具的功能。** 每个脚本量一格，跑完打印一行数。
 它们用同一套参数（`test/params.json`）与同一套行（`test/fixture.luau` 造），
-**每���只动一个变量** —— 与 `test/` 那套测试是同一个纪律，区别是：
+**每一格只动一个变量** —— 与 `test/` 那套测试是同一个纪律，区别是：
 `test/` 断言结论，`lab/` 量并打印。
 
 跑：
@@ -12,58 +12,63 @@ pqt script lab/01-metadata-cost.luau     # 元数据的账
 pqt script lab/02-column-diff.luau       # 逐列对账（要本机有 dudb）
 pqt script lab/03-level-curve.luau       # 压缩级别的曲线（要 dudb）
 pqt script lab/04-shapes.luau            # 形状与编码（要 dudb）
+pqt script lab/05-matrix.luau            # 版本 × 编码 × 页行数 × bloom filter
+pqt script lab/06-page-bytes.luau        # 页的大小（要「读一页的字节」那个能力）
+pqt script lab/07-thrift-sniff.luau      # 数据与页脚之间那一段是什么
+pqt script lab/08-page-bloom-index.luau  # 逐列的页数 · filter · 页索引
+pqt script lab/09-verify.luau            # 验数：两个 writer 的值一样吗
+pqt script lab/10-bloom-rules.luau       # DuckDB 写 bloom filter 的规矩
 ```
 
-## 一 · 2026-12-07 那一轮的实验，都在这儿了
+## 一 · 十格实验，每格两种做法
 
-那一轮为了回答「能不能比 DuckDB 写得小」，在外面（Python + pyarrow + 一个临时 Rust 程序）
-做了十个实验。**抽出来之后，八个能落在 pqt 或 pqt+Lua 里**：
+这十格是 2026-12-07 为了回答「能不能比 DuckDB 写得小」而做的。
+**每一格的文件里都有两段代码**：**原来的做法（Python / Rust）** 与
+**用 pqt + Lua 怎么做**（下面那一段就是能跑的）。
 
-| # | 实验 | 原来是怎么办的 | 现在 |
+| # | 那一格量什么 | 原来的做法 | 现在 |
 |---|---|---|---|
-| 1 | **一个文件的钱花在哪**（数据页 · 字典页 · 页索引 · bloom filter · 页脚） | Python 加 pyarrow：按文件的字节布局自己切一遍 | **pqt 自带** —— `pqt info` 现在报 `data_bytes` · `dictionary_bytes` · `page_index_bytes` · `bloom_filter_bytes` · `page_count` ⇒ `lab/01-metadata-cost.luau` |
-| 2 | **两个文件逐列比字节** | Python 加 pyarrow：读两边的列统计，按列名对齐再相减 | **`lab/02-column-diff.luau`**（`pqt.columns` 两边各读一遍） |
-| 3 | **压缩级别的曲线**（两个 writer，同一个级别） | Python 调两个命令行 | **`lab/03-level-curve.luau`**（`pqt.bench` 写我们的，`os.execute` 叫 `dudb` 写 DuckDB 的） |
-| 4 | **形状 × 编码**（v1 · v2 · v2+delta · DuckDB v2） | Python 造几种形状的 CSV，再让两边各写一遍 | **`lab/04-shapes.luau`**（造行是 Lua 的事） |
-| 5 | **版本 × 编码 × bloom filter 的矩阵** | Python 循环 | **能** —— 与 3、4 同一个骨架，把格子列出来即可（还没落成脚本） |
-| 6 | **把数据页原样解出来看字节** | Python：读页字节 + 外部 `zstd` 解压 | **不能**（见下） |
-| 7 | **从字节猜 thrift**（认出那个 BloomFilterHeader） | Python 手工解 thrift | **不必** —— arrow-rs 直接说得清 bloom filter 有多大 ⇒ 已被 #1 取代 |
-| 8 | **页数 / bloom filter / 页索引的逐列账** | 临时写的 Rust 程序 | **pqt 自带** —— 同 #1 的那几项 ⇒ 那个程序删掉了 |
-| 9 | **验数**（两边的 `sum(hash(列))` 一致） | SQL | **不是 pqt 的活** —— 那是 SQL 的活，归 dudb |
-| 10 | **读 DuckDB 的源码找它的规矩** | 读源码 | 不是实验（那条规矩已经写进 `skill/SKILL.md`） |
+| 01 | **元数据的账**：数据页 · 字典页 · 页索引 · bloom filter · 页脚 | Python 加 pyarrow：按文件的字节布局自己切 | **pqt 自带**（`pqt info` 的那几项） |
+| 02 | **逐列对账**：同一批行，两个 writer 各写一份，一列一列比 | Python 加 pyarrow：读两边的列统计再相减 | `pqt.columns` 两边各读一遍 |
+| 03 | **压缩级别的曲线**：同一个级别上，两个 writer 压得一样吗 | Python 调两个命令行 | `pqt.bench` 加 `os.execute` 叫 `dudb` |
+| 04 | **形状与编码**：同样的字节，摆法不同差多少 | Python 造几种形状的 CSV | 造行是 Lua 的事（`pqt.write` 直接吃表） |
+| 05 | **矩阵**：版本 × 编码 × 页行数 × bloom filter | Python 循环 | 同一格一格写，一格只动一两个旋钮 |
+| 06 | **页的字节**：两边的数据页是不是一样的东西 | Python 读页字节 + 外部 `zstd` 解压 | **今天还做不了**（见下） |
+| 07 | **那一段是什么**：数据与页脚之间的字节 | Python 猜 thrift（认出 BloomFilterHeader） | **不必猜**：`pqt info` 直接说 |
+| 08 | **逐列的账**：页数 · filter · 页索引 · 字典页 | 一个临时 Rust 程序 | **pqt 自带**（`pqt columns` 的那几项） |
+| 09 | **验数**：更小的那一份是不是同一批数据 | SQL：`sum(hash(列))` | 逐行逐列比（`pqt.rows` 两边对着走） |
+| 10 | **DuckDB 写 bloom filter 的规矩** | 读它的源码 + 在外面量 | 量得出来：filter 的个数与字节随设定怎么变 |
 
-**两个不能的**：
+**十格里八个已经落在 pqt 或 pqt+Lua 里**（01–05、07–10）；
+**只有 06 还差一个能力**。
 
-- **#6「把数据页原样解出来」** —— 要两样东西：读某一页的**原始字节**，与**解 zstd**。
-  Luau 两样都没有（标准库没有 zstd，pqt 也没有「读一页的字节」这件事）。
-  ⇒ 要 pqt 补一个能力：**`pqt page <文件> [--列 X]`** —— 每一页的偏移、压缩前后的大小、
-  头几个字节的十六进制。没有它，「两个 writer 的字节到底差在哪」只能在工具外面做
-  （那一轮就是这么做的：解出两边的页字节，发现**同一个压缩级别上两个 writer 压得不一样**）。
-- **#7** 已经不需要了（#1 取代了它）。
+## 二 · 唯一还缺的能力：`pqt page`
 
-## 二 · 这一轮 pqt 自己长出来的能力
-
-为了让上面的实验不必去外面做，`pqt info` 与 `pqt columns` 现在多报几项：
+**06「把数据页原样解出来看字节」** 要两样东西：
+**读某一页的原始字节** 与 **解 zstd**。Luau 两样都没有（标准库没有 zstd，
+pqt 也没有「读一页的字节」这件事）⇒ 要 pqt 补：
 
 ```
-$ pqt info file.parquet
-size_bytes          57062116
-footer_bytes        1948064      ← 数据之后、读者先付的那一截
-metadata_bytes        136003      ← 页脚自己的 thrift
-data_bytes          46861088      ← 数据页
-dictionary_bytes     8252964      ← 字典页
-page_index_bytes          0      ← 页索引（DuckDB 不写）
-bloom_filter_bytes  1812057      ← bloom filter（DuckDB 默认写）
-page_count                0      ← 页数（只有文件写了页索引才数得出来）
+pqt page <文件> [--列 X]      每一页的偏移、压缩前后的大小、头几个字节的十六进制
 ```
 
-（上面这几行就是 DuckDB 写的那份文件：**那 1.81 MB 是 bloom filter** ——
-以前要靠 Python 猜 thrift 才看得出来，现在 pqt 直接说。）
+**为什么值得做**：那一轮最要紧的一条发现就是靠它 ——
+解出两边的页字节才发现**同一个压缩级别上两个 writer 压得不一样**
+（级别 1 时我们压得更狠，级别 19 时才拉平）。没有它，这一格只能在工具外面做。
 
-读页索引要 `PageIndexPolicy::Optional`（arrow-rs 默认是 `Skip`，不读）——
-改了之后 `page_count` 才有数。
+## 三 · 这一轮 pqt 自己长出来的能力
 
-## 三 · 纪律
+为了让上面的实验不必去外面做：
+
+- **`pqt info` / `pqt.columns` 报出元数据那几项**：`data_bytes` · `dictionary_bytes` ·
+  `page_index_bytes` · `bloom_filter_bytes` · `bloom_filter_count` · `page_count`。
+- **读页索引用 `PageIndexPolicy::Optional`**（arrow-rs 默认 `Skip`，不读 ⇒ 页数与
+  页索引的大小都是零）。
+- **编码配错了列要说清楚，不许崩**：arrow-rs 遇到「byte-stream-split 用在字符串列」
+  会 panic（写到一半才炸）⇒ 现在是 `encoding byte-stream-split does not fit the
+  column note (Bytes)`。
+
+## 四 · 纪律
 
 - **比 writer 必须对齐行组大小**（不对齐 ⇒ 字典页重复的次数不同 ⇒ 假的「差 35%」）。
 - **比大小还要对齐功能集**：bloom filter · 页索引 · 压缩级别 · 字典。

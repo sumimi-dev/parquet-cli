@@ -1,13 +1,38 @@
--- 实验四 · **形状与编码**：同样的字节，摆法不同 ⇒ 差多少。
---
--- 这一格以前用 Python 造几种形状的 CSV（顺序的 id · 随机的 id · 单调的时间戳），
--- 再让两边各写一遍。现在造行是 Lua 的事（fixture 那种），写是我们的 `pqt.write`，
--- DuckDB 那一边走 CSV（它的 COPY 从 CSV 读）。
---
--- 问的是：**值的局部性值多少**（v1 的 PLAIN 对 v2 的 delta），
--- 以及 **byte-stream-split 值不值**（zstd 底下它是亏的）。
---
--- 跑：pqt script lab/04-shapes.luau   （要本机有 dudb）
+--[[
+实验 04 · 形状与编码（同样的字节，摆法不同 ⇒ 差多少）
+====================================================
+
+量什么：**值的局部性值多少**（v1 的 PLAIN 对 v2 的 delta），以及
+**byte-stream-split 值不值**（zstd 底下它是亏的 —— 它把浮点的字节拆成流，
+而那正是 zstd 喜欢跨着值做的事）。
+
+**原来的做法（Python 造 CSV）**：Python 造几种形状的 CSV（顺序的 id · 打乱的 id ·
+稀疏的时间戳），再让两个 writer 各读 CSV 各写一份，然后比字节。
+
+```python
+# shapes.py —— 造几种形状
+def shape_events():
+    rows = []
+    t = 1_700_000_000_000
+    for i in range(200_000):
+        t += random.randint(40, 900)
+        rows.append(f"{i},{t},{random.randint(0, 6)},{random.random()*100:.4f}")
+    return ["id,ts,region,score"] + rows
+
+def shape_sorted_id():
+    rows = []
+    t = 1_700_000_000_000
+    for i in range(200_000):
+        t += 120
+        rows.append(f"{i},{t}")
+    return ["id,ts"] + rows
+```
+
+**用 pqt + Lua 怎么做**：造行是 Lua 的事（`pqt.write` 直接吃一张表），
+DuckDB 那一边走 CSV（它的 COPY 从 CSV 读）。**每种形状只动一个变量**。
+
+	pqt script lab/04-shapes.luau
+]]
 
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"

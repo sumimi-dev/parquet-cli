@@ -346,6 +346,7 @@ pub fn write_batch(
         .enumerate()
         .map(|(index, field)| crate::plan::Column {
             name: field.name().clone(),
+            kind: Some(crate::plan::Kind::of(field.data_type())),
             distinct: values.get(index).map(|value| value.distinct as u64),
             bytes: values.get(index).map(|value| value.bytes),
             rows: batch.num_rows() as i64,

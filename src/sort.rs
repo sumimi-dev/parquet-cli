@@ -71,6 +71,7 @@ pub fn sort_file(path: &Path, keys: &[(String, bool)], out: &Path, wanted: &Plan
         .enumerate()
         .map(|(index, field)| crate::plan::Column {
             name: field.name().clone(),
+            kind: Some(crate::plan::Kind::of(field.data_type())),
             distinct: values.get(index).map(|value| value.distinct as u64),
             bytes: values.get(index).map(|value| value.bytes),
             rows: sorted.num_rows() as i64,

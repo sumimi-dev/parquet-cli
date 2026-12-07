@@ -19,8 +19,7 @@ pub fn open(path: &Path) -> Result<Arc<ParquetMetaData>> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     // The page index is what says how many pages a column has, and how big it
     // is; without it those numbers are zero.
-    let options = ArrowReaderOptions::default()
-        .with_page_index_policy(PageIndexPolicy::Optional);
+    let options = ArrowReaderOptions::default().with_page_index_policy(PageIndexPolicy::Optional);
     let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(file, options)
         .with_context(|| format!("read the footer of {}", path.display()))?;
     Ok(builder.metadata().clone())
@@ -58,6 +57,8 @@ pub struct FileFacts {
     pub page_index_bytes: i64,
     /// The bytes the bloom filters take.
     pub bloom_filter_bytes: i64,
+    /// How many bloom filters there are (one per column chunk that has one).
+    pub bloom_filter_count: usize,
     /// How many data pages the file has (when the page index says).
     pub page_count: usize,
     /// What one lookup reads, typically: the footer plus one row group.
@@ -147,11 +148,7 @@ fn chunk_parts(chunk: &parquet::file::metadata::ColumnChunkMetaData) -> (i64, i6
 }
 
 /// How many data pages a column chunk has, when the file's page index says.
-fn chunk_pages(
-    metadata: &ParquetMetaData,
-    group: usize,
-    position: usize,
-) -> usize {
+fn chunk_pages(metadata: &ParquetMetaData, group: usize, position: usize) -> usize {
     metadata
         .page_index_for_row_group(group)
         .offset_index(position)
@@ -182,6 +179,7 @@ pub fn facts(path: &Path) -> Result<Value> {
         "dictionary_bytes": file.dictionary_bytes,
         "page_index_bytes": file.page_index_bytes,
         "bloom_filter_bytes": file.bloom_filter_bytes,
+        "bloom_filter_count": file.bloom_filter_count,
         "page_count": file.page_count,
         "row_group_bytes": file.row_group_bytes,
         "lookup_reads_typical": file.lookup_reads_typical,
@@ -221,6 +219,7 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
     let mut data_bytes = 0i64;
     let mut page_index_bytes = 0i64;
     let mut bloom_filter_bytes = 0i64;
+    let mut bloom_filter_count = 0usize;
     let mut page_count = 0usize;
     for (group_index, group) in metadata.row_groups().iter().enumerate() {
         let mut group_bytes = 0i64;
@@ -232,6 +231,9 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
             dictionary_bytes += dictionary;
             data_bytes += data;
             bloom_filter_bytes += bloom;
+            if chunk.bloom_filter_offset().is_some() {
+                bloom_filter_count += 1;
+            }
             page_index_bytes += index;
             page_count += chunk_pages(&metadata, group_index, position);
         }
@@ -282,6 +284,7 @@ pub fn file_facts(path: &Path) -> Result<FileFacts> {
         data_bytes,
         page_index_bytes,
         bloom_filter_bytes,
+        bloom_filter_count,
         page_count,
         lookup_reads_typical: footer_bytes + typical_group,
         lookup_reads_worst: footer_bytes + largest_group,
@@ -523,7 +526,10 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         object.insert("uncompressed_size".into(), json!(column.uncompressed_size));
         object.insert("dictionary_bytes".into(), json!(column.dictionary_bytes));
         object.insert("data_bytes".into(), json!(column.data_bytes));
-        object.insert("bloom_filter_bytes".into(), json!(column.bloom_filter_bytes));
+        object.insert(
+            "bloom_filter_bytes".into(),
+            json!(column.bloom_filter_bytes),
+        );
         object.insert("page_count".into(), json!(column.page_count));
         object.insert(
             "share".into(),
@@ -578,6 +584,7 @@ pub fn columns(path: &Path, scan: bool) -> Result<Value> {
         "dictionary_bytes": file.dictionary_bytes,
         "page_index_bytes": file.page_index_bytes,
         "bloom_filter_bytes": file.bloom_filter_bytes,
+        "bloom_filter_count": file.bloom_filter_count,
         "page_count": file.page_count,
         "row_group_bytes": file.row_group_bytes,
         "lookup_reads_typical": file.lookup_reads_typical,

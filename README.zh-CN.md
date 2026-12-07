@@ -363,13 +363,18 @@ OK  基线 57621 字节
 [`metadata-cost.luau`](script/metadata-cost.luau)（元数据的账）·
 [`shard-check.luau`](script/shard-check.luau)（一批片之间对一遍）。
 
-**[`lab/`](lab) 是实验台里的实验** —— 量一格，打印一行数，不断言：
-[`01-metadata-cost.luau`](lab/01-metadata-cost.luau)（元数据的账：数据页 · 字典页 · 页索引 ·
-bloom filter · 页脚）·
-[`02-column-diff.luau`](lab/02-column-diff.luau)（逐列对账：我们与 DuckDB 各写一份）·
-[`03-level-curve.luau`](lab/03-level-curve.luau)（压缩级别的曲线）·
-[`04-shapes.luau`](lab/04-shapes.luau)（形状与编码）。
-[`lab/README.md`](lab/README.md) 记着每一格是什么、原来在外面怎么做、现在怎么在 pqt 里做。
+**[`lab/`](lab) 是实验台里的实验** —— 量一格，打印一行数，不断言。**十个实验**，
+每个文件里都有两段代码：**原来的做法（Python / Rust）** 与 **用 pqt + Lua 怎么做**：
+
+| # | 那一格 | # | 那一格 |
+|---|---|---|---|
+| 01 | [元数据的账](lab/01-metadata-cost.luau)（数据页 · 字典页 · 页索引 · bloom filter · 页脚） | 06 | [页的字节](lab/06-page-bytes.luau)（要 `pqt page` 那个能力） |
+| 02 | [逐列对账](lab/02-column-diff.luau)（我们与 DuckDB 各写一份） | 07 | [那一段是什么](lab/07-thrift-sniff.luau)（不必猜字节） |
+| 03 | [压缩级别的曲线](lab/03-level-curve.luau) | 08 | [逐列的账](lab/08-page-bloom-index.luau)（页数 · filter · 页索引） |
+| 04 | [形状与编码](lab/04-shapes.luau) | 09 | [验数](lab/09-verify.luau)（更小的那一份是不是同一批数据） |
+| 05 | [矩阵](lab/05-matrix.luau)（版本 × 编码 × 页行数 × bloom filter） | 10 | [DuckDB 写 bloom filter 的规矩](lab/10-bloom-rules.luau) |
+
+[`lab/README.md`](lab/README.md) 是索引：每一格是什么、原来在外面怎么做、现在怎么在 pqt 里做。
 
 [`skill/SKILL.md`](skill/SKILL.md) 是那份 skill：agent 该怎么驱动这个工具，写在里面。
 

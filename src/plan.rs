@@ -67,6 +67,7 @@ pub fn columns_of(path: &std::path::Path, plan: &Plan, rows: i64) -> Result<Vec<
         .iter()
         .map(|column| Column {
             name: column.name.clone(),
+            kind: Some(Kind::of_physical(&column.physical_type)),
             distinct: None,
             bytes: None,
             rows,
@@ -98,11 +99,79 @@ pub fn known_options() -> Vec<(&'static str, bool)> {
     KNOWN.to_vec()
 }
 
+/// What kind of values a column holds — enough to know which encodings fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Integers.
+    Integer,
+    /// Floating point.
+    Float,
+    /// Bytes and strings.
+    Bytes,
+    /// Anything else.
+    Other,
+}
+
+impl Kind {
+    /// The kind of an Arrow type.
+    pub fn of(data_type: &arrow_schema::DataType) -> Kind {
+        use arrow_schema::DataType::*;
+        match data_type {
+            Int8 | Int16 | Int32 | Int64 | UInt8 | UInt16 | UInt32 | UInt64 => Kind::Integer,
+            Float16 | Float32 | Float64 => Kind::Float,
+            Utf8 | LargeUtf8 | Utf8View | Binary | LargeBinary | BinaryView
+            | FixedSizeBinary(_) => Kind::Bytes,
+            _ => Kind::Other,
+        }
+    }
+
+    /// The kind a Parquet physical type means.
+    pub fn of_physical(physical_type: &str) -> Kind {
+        match physical_type {
+            "INT32" | "INT64" => Kind::Integer,
+            "FLOAT" | "DOUBLE" => Kind::Float,
+            "BYTE_ARRAY" | "FIXED_LEN_BYTE_ARRAY" => Kind::Bytes,
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// The name an encoding is written with in the settings.
+pub fn encoding_name(encoding: &Encoding) -> &'static str {
+    match encoding {
+        Encoding::PLAIN => "plain",
+        Encoding::PLAIN_DICTIONARY => "plain-dictionary",
+        Encoding::RLE_DICTIONARY => "rle-dictionary",
+        Encoding::DELTA_BINARY_PACKED => "delta",
+        Encoding::DELTA_LENGTH_BYTE_ARRAY => "delta-length-bytes",
+        Encoding::DELTA_BYTE_ARRAY => "delta-bytes",
+        Encoding::BYTE_STREAM_SPLIT => "byte-stream-split",
+        _ => "that encoding",
+    }
+}
+
+/// Whether an encoding can be used on a column of that kind.
+///
+/// The encodings are not interchangeable: delta is for integers, the
+/// byte-array ones are for strings, and byte-stream-split is for floats.
+/// arrow-rs does not check — it panics halfway through the write.
+pub fn encoding_fits(encoding: &Encoding, kind: Kind) -> bool {
+    match encoding {
+        Encoding::PLAIN | Encoding::PLAIN_DICTIONARY | Encoding::RLE_DICTIONARY => true,
+        Encoding::DELTA_BINARY_PACKED => kind == Kind::Integer,
+        Encoding::DELTA_LENGTH_BYTE_ARRAY | Encoding::DELTA_BYTE_ARRAY => kind == Kind::Bytes,
+        Encoding::BYTE_STREAM_SPLIT => kind == Kind::Float,
+        _ => true,
+    }
+}
+
 /// One column, as far as a plan is concerned.
 #[derive(Clone, Debug)]
 pub struct Column {
     /// The column's name.
     pub name: String,
+    /// What kind of values it holds, when we know.
+    pub kind: Option<Kind>,
     /// How many different values it has, when we know.
     pub distinct: Option<u64>,
     /// How many bytes the values take, uncompressed, when we know.
@@ -253,6 +322,22 @@ impl Plan {
         }
         if let Some(encoding) = self.get("encoding") {
             let encoding = encoding_of(encoding)?;
+            // The encoding applies to every column, so every column has to
+            // be able to take it. arrow-rs would panic halfway through the
+            // write; say which column cannot.
+            for column in columns {
+                if let Some(kind) = column.kind {
+                    if !encoding_fits(&encoding, kind) {
+                        return Err(anyhow!(
+                            "encoding {} does not fit the column {} ({kind:?}) — \
+                             name the columns instead: encoding.<column>={}",
+                            encoding_name(&encoding),
+                            column.name,
+                            encoding_name(&encoding)
+                        ));
+                    }
+                }
+            }
             encodings.push(encoding);
             properties = properties.set_encoding(encoding);
         }
@@ -320,6 +405,15 @@ impl Plan {
             }
             if let Some(encoding) = self.get_for("encoding", &column.name) {
                 let encoding = encoding_of(encoding)?;
+                if let Some(kind) = column.kind {
+                    if !encoding_fits(&encoding, kind) {
+                        return Err(anyhow!(
+                            "encoding {} does not fit the column {} ({kind:?})",
+                            encoding_name(&encoding),
+                            column.name
+                        ));
+                    }
+                }
                 encodings.push(encoding);
                 properties = properties.set_column_encoding(path.clone(), encoding);
             }

@@ -420,15 +420,20 @@ the columns you read) ·
 [`shard-check.luau`](script/shard-check.luau) (where a set of shards disagrees).
 
 **[`lab/`](lab) is the lab's experiments** — they measure one thing and print a
-line, they assert nothing:
-[`01-metadata-cost.luau`](lab/01-metadata-cost.luau) (where the money goes: data
-pages · dictionary pages · the page index · bloom filters · the footer) ·
-[`02-column-diff.luau`](lab/02-column-diff.luau) (column by column, ours
-against DuckDB) ·
-[`03-level-curve.luau`](lab/03-level-curve.luau) (the compression-level curve) ·
-[`04-shapes.luau`](lab/04-shapes.luau) (shapes and encodings).
-[`lab/README.md`](lab/README.md) says what each one is, how it was done outside
-the tool, and how it is done inside it now.
+line, they assert nothing. **Ten experiments**, and each file carries two
+versions: **how it was done outside the tool (Python / Rust)** and **how it is
+done with pqt + Lua**:
+
+| # | what | # | what |
+|---|---|---|---|
+| 01 | [where the money goes](lab/01-metadata-cost.luau) (data pages · dictionary pages · the page index · bloom filters · the footer) | 06 | [the page bytes](lab/06-page-bytes.luau) (needs a `pqt page`) |
+| 02 | [column by column](lab/02-column-diff.luau) (ours against DuckDB) | 07 | [what that stretch of bytes is](lab/07-thrift-sniff.luau) (no guessing) |
+| 03 | [the compression-level curve](lab/03-level-curve.luau) | 08 | [the account, per column](lab/08-page-bloom-index.luau) |
+| 04 | [shapes and encodings](lab/04-shapes.luau) | 09 | [are the values the same](lab/09-verify.luau) |
+| 05 | [the matrix](lab/05-matrix.luau) (version × encoding × page size × bloom filter) | 10 | [DuckDB's rule for bloom filters](lab/10-bloom-rules.luau) |
+
+[`lab/README.md`](lab/README.md) is the index: what each one measures, how it
+was done outside the tool, and how it is done inside it now.
 
 [`skill/SKILL.md`](skill/SKILL.md) is the skill: it is how an agent is meant to
 drive this.
