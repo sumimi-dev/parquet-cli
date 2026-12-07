@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""几种形状的数据，交给 DuckDB 与我们各写一遍，比字节。"""
 import os
 import random
 import subprocess
@@ -15,7 +13,6 @@ random.seed(7)
 
 
 def shape_events():
-    """像事件表：id 顺序、时间戳单调、维度低基数、自由文本中等基数、分数浮点。"""
     rows = []
     words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
     t = 1_700_000_000_000
@@ -28,7 +25,6 @@ def shape_events():
 
 
 def shape_random_id():
-    """id 是随机 64 位（像哈希 / 雪花 id），时间戳也乱。"""
     rows = []
     for i in range(N):
         rows.append(f"{random.getrandbits(63)},{random.getrandbits(41)}")
@@ -36,7 +32,6 @@ def shape_random_id():
 
 
 def shape_sorted_id():
-    """id 顺序（fixture 那种），时间戳顺序。"""
     rows = []
     t = 1_700_000_000_000
     for i in range(N):

@@ -1,33 +1,3 @@
---[[
-实验 07 · 从字节认出 thrift（那 1.81 MB 到底是什么）
-====================================================
-
-量什么：**文件里有一段没人告诉你的字节，它是什么？**
-2026-12-07 的那一段：DuckDB 写的文件，数据与页脚之间有 1,812,057 字节，
-pyarrow 说「没有页索引」，源码里也没有写页索引的代码 ⇒ 只能去看那些字节。
-
-**原来的做法（Python 猜 thrift）**：把那段字节倒出来，按 thrift compact protocol 的
-编码去认结构 —— `15 40` 是「字段 1，整数，值 32」，接着 `1c` 是「一个 12 个元素的
-布尔列表」…… 认出那是 **BloomFilterHeader**（`numBytes` + 算法 + 压缩 + 散列），
-后面跟着的就是 filter 本体。
-
-```python
-# 那 94 字节（一个小文件里同样的东西）长这样：
-# 15 40 1c 1c 00 00 1c 1c 00 00 1c 1c 00 00 00 09 41 14 08 03 04 05 20 00 ...
-#     ^^ ^^
-#     |  +-- numBytes = 32（zigzag 解码）
-#     +----- 字段 1，类型 I32 ⇒ BloomFilterHeader.numBytes
-```
-
-**用 pqt + Lua 怎么做：不必猜了。** arrow-rs 直接知道每个列块的 bloom filter 在哪儿、
-多长 ⇒ **pqt 现在自己报得出**：`pqt info` 的 `bloom_filter_bytes` 与 `bloom_filter_count`。
-（数出来 DuckDB 那份是 598 个、共 1,812,057 字节；我们那份 1,475 个、共 11,836,137 字节。）
-
-**这一格在 pqt 里的样子**：把「那一段是什么」问出来，而不是去猜字节。
-
-	pqt script lab/07-thrift-sniff.luau
-]]
-
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
 os.mkdir(directory)
@@ -41,7 +11,6 @@ pqt.write(source, rows, {
 	row_group_size = f.params.row_group_size,
 })
 
--- 我们写两份：一份带 bloom filter，一份不带。
 local with_bloom = directory .. "/with-bloom.parquet"
 local without_bloom = directory .. "/without-bloom.parquet"
 pqt.write(with_bloom, rows, {
@@ -55,7 +24,6 @@ pqt.write(without_bloom, rows, {
 	write_bloom_filter = "off",
 })
 
--- DuckDB 那一份（它默认就写 bloom filter）
 local csv_path = directory .. "/rows.csv"
 local lines = { "id,country,note" }
 for _, row in rows do

@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""两边同一套数据，把压缩级别的曲线拉出来 —— 看谁在**同样的压缩强度**下更小。"""
 import os
 import subprocess
 

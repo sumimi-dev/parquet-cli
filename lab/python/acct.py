@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""一个 parquet 文件的钱花在哪：数据页 / 字典页 / 页索引 / 页脚。"""
 import sys
 import pyarrow.parquet as pq
 

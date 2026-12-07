@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""最终那一组数：真数据上，每个旋钮各值多少字节。"""
 import os
 import subprocess
 

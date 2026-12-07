@@ -1,33 +1,3 @@
---[[
-实验 05 · 矩阵（版本 × 编码 × 页行数 × bloom filter）
-=====================================================
-
-量什么：把几个旋钮摆成一张矩阵，每一格写一遍报字节。
-**每一格只动一两个旋钮**（相对基线），所以差多少就是那个旋钮的功劳。
-
-**原来的做法（Python 循环）**：Python 里 for 每个设定调一次 `pqt bench` 与 DuckDB 的
-`COPY`，把结果收成一张表。
-
-```python
-# final.py —— 矩阵
-rows = []
-for version in (1, 2):
-    for level in (3, 19):
-        rows.append((f"DuckDB v{version} 级别 {level}", duck(version, level)))
-        rows.append((f"我们   v{version} 级别 {level}", ours(version, level)))
-        rows.append((f"我们   v{version} 级别 {level} +页行数",
-                     ours(version, level, ["data_page_row_count_limit=100000"])))
-        rows.append((f"我们   v{version} 级别 {level} +页行数 +无页索引",
-                     ours(version, level, ["data_page_row_count_limit=100000",
-                                            "write_page_index=off"])))
-```
-
-**用 pqt + Lua 怎么做**：`pqt.write` 写每一格（DuckDB 那一边用 `dudb sql`），
-Lua 把格子排成表。**同一批行、同一个行组大小**。
-
-	pqt script lab/05-matrix.luau
-]]
-
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
 os.mkdir(directory)
@@ -35,14 +5,11 @@ os.mkdir(directory)
 local f = loadstring(io.read(here .. "/../test/fixture.luau"), here .. "/../test/fixture.luau")()
 local rows = f.rows("sorted")
 
--- 基线那一套设置：压缩器、行组大小
 local base = {
 	compression = "zstd",
 	row_group_size = f.params.row_group_size,
 }
 
---- 写一格：设定叠在基线上。
---- 写不了的那一格（编码配错了列）⇒ 把工具说的话写进表里（它会明说，而不是崩）。
 local function write(name, extra)
 	local plan = {}
 	for key, value in pairs(base) do
@@ -58,7 +25,6 @@ local function write(name, extra)
 	return result.bytes
 end
 
--- DuckDB 那一格：同一批行（先过 CSV），同一个行组大小
 local csv_path = directory .. "/rows.csv"
 local lines = { "id,country,note" }
 for _, row in rows do
@@ -101,8 +67,6 @@ for _, cell in ipairs({
 			bytes == base_bytes and "" or string.format("  (%+.1f%%)",
 				100 * (bytes - base_bytes) / base_bytes)))
 	else
-		-- 工具把话说清楚了（编码配错了列）—— 这也是一格答案。
-		-- 只取第一行（后面是调用栈）。
 		local first = string.match(tostring(message), "^([^\n]*)") or tostring(message)
 		print(string.format("%-34s %10s", cell[1], "写不了"))
 		print(string.format("%-34s %10s", "", first))

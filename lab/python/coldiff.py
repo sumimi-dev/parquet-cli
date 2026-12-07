@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""两个文件的逐列对照：谁的哪一列大多少。"""
 import sys
 
 import pyarrow.parquet as pq

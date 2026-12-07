@@ -1,36 +1,3 @@
---[[
-实验 10 · DuckDB 写 bloom filter 的规矩
-=========================================
-
-量什么：**DuckDB 的 writer 怎么决定写不写 bloom filter**，
-以及照它的规矩做，我们能省多少。
-
-答案是从它的源码里读到的（`extension/parquet/parquet_writer.hpp` 的注释）：
-
-    //! After how many distinct values should we abandon dictionary
-    //! compression and bloom filters?
-    //! Defaults to 1/5th of the row group size if unset
-
-⇒ **一列的不同值超过行组大小的五分之一，就放弃 bloom filter 与字典。**
-
-**原来的做法（读源码 + 在外面量）**：把 DuckDB 的源码解开（`duckdb.tar.gz` 里的
-`extension/parquet/parquet_writer.cpp`），grep 那句注释；然后在 Python 里写两份文件
-（DuckDB 的与我们的），数各自的 filter 个数与字节。
-
-```bash
-# 源码里的那条规矩
-tar -xzf libduckdb-sys-*/duckdb.tar.gz duckdb/extension/parquet/include/parquet_writer.hpp
-grep -n "distinct values" duckdb/extension/parquet/include/parquet_writer.hpp
-```
-
-**用 pqt + Lua 怎么做**：**不必读源码也能量出这件事** ——
-把两边各写几份（不同的 `bloom_filter_max_ndv`），看 filter 的个数与字节怎么变。
-（`bloom_filter_max_ndv` 是「一列的不同值超过这个数就不写 filter」；
-它只改 filter 的大小，**不跳过** —— 跳过的那一条是我们还欠的。）
-
-	pqt script lab/10-bloom-rules.luau
-]]
-
 local here = string.match(arg[0] or "", "^(.*)/[^/]*$") or "."
 local directory = (os.getenv("TMPDIR") or "/tmp") .. "/pqt-lab"
 os.mkdir(directory)
@@ -55,7 +22,6 @@ local function line(label, path)
 		facts.bloom_filter_count, facts.bloom_filter_bytes))
 end
 
--- 我们：关掉、带、以及带上 NDV 上限
 line("我们 · 不写 bloom filter", (function()
 	local path = directory .. "/no-bloom.parquet"
 	pqt.write(path, rows, { compression = "zstd", row_group_size = f.params.row_group_size,
@@ -78,7 +44,6 @@ line("我们 · 写 + NDV 上限（行组的五分之一）", (function()
 	return path
 end)())
 
--- DuckDB：默认（写）与关掉（不写）
 for _, cell in ipairs({
 	{ "DuckDB · 默认（写 bloom filter）", "" },
 	{ "DuckDB · WRITE_BLOOM_FILTER false", ", WRITE_BLOOM_FILTER false" },
