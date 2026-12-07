@@ -44,6 +44,7 @@ pqt head events.parquet -n 5     # the first rows
 pqt cat a.parquet b.parquet      # the rows of several files
 pqt validate events.parquet      # is the file sound?
 pqt page events.parquet --column id  # every page: where, how big, the first bytes
+pqt lookup events.parquet --column id --op ">" --value 100  # what a lookup reads
 ```
 
 ### The JSON form

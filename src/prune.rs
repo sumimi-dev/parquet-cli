@@ -60,9 +60,17 @@ impl Condition {
     ///
     /// `None` means "we cannot tell" — the group has to be read.
     fn may_match(&self, column: &ColumnFacts) -> bool {
+        self.may_match_range(column.min.as_ref(), column.max.as_ref())
+    }
+
+    /// Whether a range of values could hold a matching row.
+    ///
+    /// The same question, but about any range — a row group, or one page of
+    /// a row group (the column index has the range of every page).
+    pub fn may_match_range(&self, min: Option<&Value>, max: Option<&Value>) -> bool {
         match self {
             Condition::Compare { op, value, .. } => {
-                let (Some(min), Some(max)) = (&column.min, &column.max) else {
+                let (Some(min), Some(max)) = (min, max) else {
                     return true;
                 };
                 match op.as_str() {
@@ -78,13 +86,13 @@ impl Condition {
                 }
             }
             Condition::In { values, .. } => {
-                let (Some(min), Some(max)) = (&column.min, &column.max) else {
+                let (Some(min), Some(max)) = (min, max) else {
                     return true;
                 };
                 values.iter().any(|value| in_range(value, min, max))
             }
             Condition::Between { low, high, .. } => {
-                let (Some(min), Some(max)) = (&column.min, &column.max) else {
+                let (Some(min), Some(max)) = (min, max) else {
                     return true;
                 };
                 // The group could hold a value between low and high.
@@ -92,11 +100,11 @@ impl Condition {
             }
             Condition::And(conditions) => conditions
                 .iter()
-                .all(|condition| condition.may_match(column)),
+                .all(|condition| condition.may_match_range(min, max)),
             Condition::Or(conditions) => conditions
                 .iter()
-                .any(|condition| condition.may_match(column)),
-            Condition::Not(condition) => condition.may_match(column),
+                .any(|condition| condition.may_match_range(min, max)),
+            Condition::Not(condition) => condition.may_match_range(min, max),
         }
     }
 }

@@ -18,11 +18,13 @@ pqt script lab/07-thrift-sniff.luau      # 数据与页脚之间那一段是什�
 pqt script lab/08-page-bloom-index.luau  # 逐列的页数 · filter · 页索引
 pqt script lab/09-verify.luau            # 验数：两个 writer 的值一样吗
 pqt script lab/10-bloom-rules.luau       # DuckDB 写 bloom filter 的规矩
+pqt script lab/11-lookup-bytes.luau      # 点查要读多少字节（读者那一侧）
+pqt script lab/12-page-stats.luau        # 每页的值范围（读者跳页用的）
 ```
 
-## 一 · 十格实验，每格两种做法
+## 一 · 每一格两种做法
 
-这十格是 2026-12-07 为了回答「能不能比 DuckDB 写得小」而做的。
+这些格是 2026-12-07 为了回答「能不能比 DuckDB 写得小」「读者要读多少字节」而做的。
 **每一格的文件里都有两段代码**：**原来的做法（Python / Rust）** 与
 **用 pqt + Lua 怎么做**（下面那一段就是能跑的）。
 
@@ -38,8 +40,11 @@ pqt script lab/10-bloom-rules.luau       # DuckDB 写 bloom filter 的规矩
 | 08 | **逐列的账**：页数 · filter · 页索引 · 字典页 | 一个临时 Rust 程序 | **pqt 自带**（`pqt columns` 的那几项） |
 | 09 | **验数**：更小的那一份是不是同一批数据 | SQL：`sum(hash(列))` | 逐行逐列比（`pqt.rows` 两边对着走） |
 | 10 | **DuckDB 写 bloom filter 的规矩** | 读它的源码 + 在外面量 | 量得出来：filter 的个数与字节随设定怎么变 |
+| 11 | **点查要读多少字节**：读者那一侧的账 | 在引擎里数 IO，或按元数据自己算 | `pqt.lookup`（排过序对打乱：读 8,737 对 42,516 字节） |
+| 12 | **每页的值范围**：读者跳页用的 | Python 手工解 thrift 的列索引 | `pqt.page` 的 min 与 max |
 
-**十格全部落在 pqt 或 pqt+Lua 里了** —— 06 要的那一个能力（读一页的字节）也做进了工具里。
+**十二格全部落在 pqt 或 pqt+Lua 里** —— 06 要的那一个能力（读一页的字节）与
+11 要的那一个能力（读者真要读的字节）都做进了工具里。
 
 ## 二 · `pqt page`：读一页的字节
 

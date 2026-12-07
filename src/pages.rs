@@ -13,6 +13,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
+use parquet::data_type::Int96;
+use parquet::file::metadata::ParquetMetaData;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use serde_json::{json, Value};
 
@@ -61,6 +63,10 @@ pub struct PageFacts {
     pub values: Option<u64>,
     /// The encoding its values use.
     pub encoding: Option<String>,
+    /// The smallest value in the page (when the file's column index says).
+    pub min: Option<Value>,
+    /// The largest value in the page (when the file's column index says).
+    pub max: Option<Value>,
     /// The first bytes of the compressed payload.
     pub compressed_head: Vec<u8>,
     /// The first bytes of the payload, after decompression.
@@ -86,6 +92,8 @@ impl PageFacts {
             "uncompressed_bytes": self.uncompressed_bytes,
             "values": self.values,
             "encoding": self.encoding,
+            "min": self.min.clone().unwrap_or(Value::Null),
+            "max": self.max.clone().unwrap_or(Value::Null),
             "compressed_head": hex(&self.compressed_head),
             "plain_head": hex(&self.plain_head),
         })
@@ -133,6 +141,10 @@ pub fn pages(path: &Path, column: Option<&str>, bytes: usize) -> Result<Vec<Page
             // and knows how every codec is packed).
             let plain = plain_pages(path, group_index, position)?;
 
+            // What the column index says about each page's values — that is
+            // what a reader uses to skip a page.
+            let bounds = page_bounds(&metadata, group_index, position);
+
             let mut index = 0usize;
             while offset < chunk_end {
                 let header = read_page_header(&mut file, offset as u64)?;
@@ -158,6 +170,8 @@ pub fn pages(path: &Path, column: Option<&str>, bytes: usize) -> Result<Vec<Page
                     uncompressed_bytes: header.uncompressed as u64,
                     values: header.values.map(|values| values as u64),
                     encoding: header.encoding.clone(),
+                    min: bounds.0.get(index).cloned().flatten(),
+                    max: bounds.1.get(index).cloned().flatten(),
                     compressed_head: head,
                     plain_head,
                 });
@@ -171,6 +185,52 @@ pub fn pages(path: &Path, column: Option<&str>, bytes: usize) -> Result<Vec<Page
         }
     }
     Ok(facts)
+}
+
+/// The smallest and the largest value of every page of one column chunk.
+///
+/// This is the column index: what a reader looks at to decide whether it has
+/// to read a page at all.
+pub fn page_bounds(
+    metadata: &ParquetMetaData,
+    group: usize,
+    column: usize,
+) -> (Vec<Option<Value>>, Vec<Option<Value>>) {
+    let page_index = metadata.page_index_for_row_group(group);
+    let Some(index) = page_index.column_index(column) else {
+        return (Vec::new(), Vec::new());
+    };
+    use parquet::file::page_index::column_index::ColumnIndexMetaData;
+    macro_rules! bounds {
+        ($index:expr, $to_value:expr) => {{
+            let to_value = $to_value;
+            let mins: Vec<Option<Value>> = $index
+                .min_values_iter()
+                .map(|value| value.map(|value| to_value(value)))
+                .collect();
+            let maxs: Vec<Option<Value>> = $index
+                .max_values_iter()
+                .map(|value| value.map(|value| to_value(value)))
+                .collect();
+            (mins, maxs)
+        }};
+    }
+    match index {
+        ColumnIndexMetaData::BOOLEAN(index) => bounds!(index, |value: &bool| json!(value)),
+        ColumnIndexMetaData::INT32(index) => bounds!(index, |value: &i32| json!(value)),
+        ColumnIndexMetaData::INT64(index) => bounds!(index, |value: &i64| json!(value)),
+        ColumnIndexMetaData::INT96(index) => {
+            bounds!(index, |value: &Int96| { json!(format!("{:?}", value)) })
+        }
+        ColumnIndexMetaData::FLOAT(index) => bounds!(index, |value: &f32| json!(value)),
+        ColumnIndexMetaData::DOUBLE(index) => bounds!(index, |value: &f64| json!(value)),
+        ColumnIndexMetaData::BYTE_ARRAY(index) => {
+            bounds!(index, |value: &[u8]| json!(hex(value)))
+        }
+        ColumnIndexMetaData::FIXED_LEN_BYTE_ARRAY(index) => {
+            bounds!(index, |value: &[u8]| json!(hex(value)))
+        }
+    }
 }
 
 /// The decompressed payload of every page of one column chunk.

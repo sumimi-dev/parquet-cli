@@ -10,9 +10,11 @@ use serde_json::Value;
 use parquet_cli::advise;
 use parquet_cli::bench;
 use parquet_cli::compare;
+use parquet_cli::lookup;
 use parquet_cli::meta;
 use parquet_cli::output::{write_aligned, write_table, Format, Table};
 use parquet_cli::pages;
+use parquet_cli::prune;
 use parquet_cli::rows::{self, ConvertFormat};
 
 #[derive(Parser, Debug)]
@@ -160,6 +162,24 @@ enum Command {
         /// How many bytes of each page's head to show.
         #[arg(long, default_value_t = 16)]
         bytes: usize,
+    },
+
+    /// What a reader has to touch to answer a predicate.
+    Lookup {
+        /// The Parquet file.
+        file: PathBuf,
+        /// The column the predicate is about.
+        #[arg(long)]
+        column: String,
+        /// The comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`.
+        #[arg(long, default_value = ">")]
+        op: String,
+        /// The value to compare with (a number, or text).
+        #[arg(long)]
+        value: String,
+        /// The columns the reader also wants.
+        #[arg(long, value_delimiter = ',')]
+        columns: Option<Vec<String>>,
     },
 
     /// Compare several files with each other.
@@ -384,6 +404,48 @@ fn main() -> Result<()> {
                     ]);
                 }
                 write_aligned(&mut out, &table)?;
+            }
+        }
+
+        Command::Lookup {
+            file,
+            column,
+            op,
+            value,
+            columns,
+        } => {
+            let value = parse_value(&value);
+            let condition = prune::Condition::Compare {
+                column: column.clone(),
+                op: op.clone(),
+                value,
+            };
+            let facts = lookup::lookup(&file, &condition, columns.as_deref())?;
+            if cli.json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&facts.to_json())?)?;
+            } else {
+                writeln!(
+                    out,
+                    "读数据之前先付：{} 字节（页脚与页索引）",
+                    facts.fixed_bytes
+                )?;
+                writeln!(
+                    out,
+                    "行组：{} 个里有 {} 个可能命中 ⇒ 读 {} 字节",
+                    facts.row_groups_total, facts.row_groups_read, facts.row_group_bytes
+                )?;
+                match facts.pages_read {
+                    Some(pages) => writeln!(
+                        out,
+                        "页：{} 个里有 {} 个可能命中 ⇒ 读 {} 字节，{} 行",
+                        facts.pages_total.unwrap_or(0),
+                        pages,
+                        facts.page_bytes,
+                        facts.rows_read
+                    )?,
+                    None => writeln!(out, "页：这个文件没有页索引 ⇒ 只能按行组跳")?,
+                }
+                writeln!(out, "合计：{} 字节", facts.bytes_read)?;
             }
         }
 
@@ -680,6 +742,14 @@ fn print_row_groups(out: &mut impl Write, facts: &Value) -> Result<()> {
         writeln!(out, "… {} more row groups", rows.len() - 50)?;
     }
     Ok(())
+}
+
+/// Read a value from the command line: a number when it looks like one.
+fn parse_value(text: &str) -> serde_json::Value {
+    match text.parse::<f64>() {
+        Ok(number) => serde_json::json!(number),
+        Err(_) => serde_json::Value::String(text.to_string()),
+    }
 }
 
 /// Print the file's facts as `key: value` lines.

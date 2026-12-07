@@ -345,6 +345,63 @@ fn register(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // What a reader has to touch to answer a predicate.
+    api.set(
+        "lookup",
+        lua.create_function(
+            |lua, (path, condition, columns): (String, mlua::Table, Option<Vec<String>>)| {
+                let json = crate::stdlib::to_json(&mlua::Value::Table(condition))?;
+                let condition = crate::prune::parse(&json).map_err(runtime_error)?;
+                let facts = crate::lookup::lookup(Path::new(&path), &condition, columns.as_deref())
+                    .map_err(runtime_error)?;
+                lua.to_value(&facts.to_json())
+            },
+        )?,
+    )?;
+
+    // Is the file sound?
+    api.set(
+        "validate",
+        lua.create_function(|lua, (path,): (String,)| {
+            let report = crate::validate::validate(Path::new(&path)).map_err(runtime_error)?;
+            lua.to_value(&report)
+        })?,
+    )?;
+
+    // Write the file out in another form.
+    api.set(
+        "to",
+        lua.create_function(
+            |lua,
+             (path, out, format, columns): (
+                String,
+                String,
+                Option<String>,
+                Option<Vec<String>>,
+            )| {
+                let format = match format.as_deref() {
+                    Some("csv") | None => crate::rows::ConvertFormat::Csv,
+                    Some("json") => crate::rows::ConvertFormat::Json,
+                    Some("jsonl") => crate::rows::ConvertFormat::Jsonl,
+                    Some("parquet") => crate::rows::ConvertFormat::Parquet,
+                    Some(other) => {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "unknown format {other} (csv, json, jsonl, parquet)"
+                        )))
+                    }
+                };
+                crate::rows::convert(
+                    Path::new(&path),
+                    Path::new(&out),
+                    format,
+                    columns.as_deref(),
+                )
+                .map_err(runtime_error)?;
+                lua.to_value(&serde_json::json!({ "file": path, "out": out }))
+            },
+        )?,
+    )?;
+
     // The pages of a file: where they are, how big, and the head of their bytes.
     api.set(
         "page",

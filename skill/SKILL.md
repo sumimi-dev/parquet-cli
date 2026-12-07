@@ -139,6 +139,25 @@ end
 
 ⇒ `lab/06-page-bytes.luau`
 
+**12 · 点查要读多少字节** —— 读者那一侧的账（`prune` 是「文件自己说的」，这是「真要读的」）：
+
+```lua
+local cost = pqt.lookup("file.parquet", { column = "id", op = ">", value = 15000 })
+print(cost.fixed_bytes, cost.row_groups_read, cost.bytes_read)
+```
+
+⇒ `lab/11-lookup-bytes.luau`（排过序对打乱：读 8,737 对 42,516 字节）
+
+**13 · 每页的值范围** —— 读者拿它决定要不要读这一页：
+
+```lua
+for _, page in ipairs(pqt.page("file.parquet", "id").pages) do
+  print(page.row_group, page.page, page.min, page.max)
+end
+```
+
+⇒ `lab/12-page-stats.luau`
+
 **做实验的三条纪律**（每一格都适用）：
 **行组大小对齐**（否则量到的是行组数，不是 writer）· **功能集对齐**
 （bloom filter · 页索引 · 压缩级别 · 字典）· **一格只动一个变量**。
@@ -227,7 +246,10 @@ pqt to file.parquet --out slim.parquet --format parquet --columns "id,country"
 
 ## 五 · 脚本（Luau）：这一套的正面
 
-命令行的每个能力都在脚本里，**方案是一张表**，**翻译在 Rust 里**（一个 backend 一个函数）。
+命令行的每个能力都在脚本里（`pqt.info` `pqt.schema` `pqt.columns` `pqt.advise`
+`pqt.compare` `pqt.bench` `pqt.sort` `pqt.prune` `pqt.lookup` `pqt.page` `pqt.rows`
+`pqt.write` `pqt.validate` `pqt.to` `pqt.list` `pqt.options`），
+**方案是一张表**，**翻译在 Rust 里**（一个 backend 一个函数）。
 
 ```sh
 pqt script experiment.luau file.parquet
